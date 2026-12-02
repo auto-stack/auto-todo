@@ -2,6 +2,10 @@
 
 待办，使用 AutoLang / AutoUI 开发的独立应用。
 
+AutoTodo 的下一版将提供多视图工作台、共享工作项服务与嵌入式行动项面板。
+见 [产品设计与界面图](docs/design/01-autotodo-work-items.md)和 [产品路线图](docs/roadmap-v0.6.md)。
+通用 TodoMVC 教学示例见 [AutoUI Demo](../auto-ui/examples/ui/013-todo/README.md)。
+
 更新：2026-11-03。001已交付归档/r2、7/7（真实CRUD、稳定ID、SQLite恢复）。
 002（独立启动、进程隔离与双端回归）已实施交付：验证入口只按 spawn 树清理本次进程
 （不再按端口/命令行/进程名杀任何进程），补独立冷准备与真实双端重开后再编辑回归；
