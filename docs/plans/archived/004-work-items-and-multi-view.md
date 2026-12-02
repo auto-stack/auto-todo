@@ -146,14 +146,14 @@ next: T-05 归档并交付后继契约（已完成，见下方 merge 记录）�
 
 - stage:merge | checkpoint:prepared | plan_id:TODO-004 | plan_revision:1 | reviewed_commit:4183eb7a9a0eeaa896c86d3f1d2d8586572e04e1 · 复审修复提交 bf0937e5f36a1144938aa1446580a7ef22131eb6 | delivery_commit:bf0937e5f36a1144938aa1446580a7ef22131eb6
   reviewed_commit 之上只有一处后代提交 bf0937e，差异限于测试计时上报（ui_drive.mjs / vm_drive.py / verify_basic.collect）与 SD-01 §4a 规范文本，产品源码与依赖未变。该后代已在同一树重验受影响标准：`--ui-only --profile vue` 43/0（26 例 max 3.390s）、`--ui-only --profile vm` 38/0（25 例 max 4.198s）；交付提示另跑 `--api-only` 73/0（10 例 max 2.114s），over-10s 均为 0。故 bf0937e 即 delivery_commit。
-  规范目标：`docs/specs/todo/work-items.md`（新增，SD-01）sha256 9e63344ea421ce28a7cbac914a89cac1bd52854109afd046e83677f90cb4eaeb；`docs/specs/todo/basic-capabilities.md`（§6 修改，SD-02）sha256 690f0d4c498c1925b25e153668ed0cf1f29d89f5f1247a5e839780ba797a51d0。
+  规范目标：`docs/specs/todo/work-items.md`（新增，SD-01）sha256 215768d6e2fdef736bda7ad6894517790db1c57837c6c27f7d4d71b295934673；`docs/specs/todo/basic-capabilities.md`（§6 修改，SD-02）sha256 fde01d97f38e3821fd918e36fb75998563b34d208863c297b28aaea16e8c3009。
 
 - stage:merge | checkpoint:landed | outcome:pass
   本计划的实施、复审、合并在同一独立 clone 的 main 上顺序进行（§2 约定），无开发分支或 worktree：main 提示 = delivery_commit bf0937e，线性 3f70e97 → b8d27c2 → 4183eb7 → bf0937e，无 merge commit。落地后冒烟即上列三轨结果。
   `wt-guard.ps1` 报 357 个重解析点，全部位于 git 忽略的 `gen/front/vue/node_modules`（pnpm 符号链接场）与未跟踪残留 `deps/`；无 worktree 需移除，故该闸门「防误删 worktree」的用途在此不适用，不声称 clean。
 
 - stage:merge | checkpoint:canonical_verified | outcome:pass
-  两个规范文件在 delivery_commit 上为复审过的内容；合并时仅把两文件的状态行改为 canonical（并修正指向归档路径的相对链接），规则正文未动，最终哈希见 prepared；SD-01 §1–§6 + §4a 与 §2/§3/§6 实现逐条对照（复审反例表见上）。SD-02 §6 与 `/api/todos` 实测形状一致。无 docs/specs/ 之外的知识落点，未写任何 legacy ledger 或索引。
+  两个规范文件在 delivery_commit 上为复审过的内容；合并时仅把两文件的状态行改为 canonical（并修正指向归档路径的相对链接），规则正文未动，最终哈希见 prepared（取 main 上已提交 blob 的内容；工作副本因 autocrlf 为 CRLF，字节级 sha256 不同）；SD-01 §1–§6 + §4a 与 §2/§3/§6 实现逐条对照（复审反例表见上）。SD-02 §6 与 `/api/todos` 实测形状一致。无 docs/specs/ 之外的知识落点，未写任何 legacy ledger 或索引。
 
 - stage:merge | checkpoint:archived | outcome:pass | completion_kind:delivered | archive:docs/plans/archived/004-work-items-and-multi-view.md
   `git mv` 自 docs/plans/ 归档，status=archived，T-01～T-05 5/5 打勾，current_step=5/5。归档后相对链接整体上移一级并逐个解析通过（设计稿、路线图、TODO-005/006、两份规范、AutoUI 示例、AutoOS 清单）；README、路线图、SD-01 的指向改为归档路径。AC-06「最终规范、归档、交付提交、后继计划所需稳定接口」对应：规范 = SD-01/SD-02（canonical 状态行已固化），交付提交 = bf0937e，后继接口 = SD-01 §4a。
