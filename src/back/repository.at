@@ -1,4 +1,4 @@
-// repository.at — TODO-001：SQLite 单写者可靠存储。
+// repository.at — SQLite 单写者可靠存储。
 //
 // 能力依据：docs/plans/evidence/001/capability-decision.md（T-01 应用内实测探针：
 // BEGIN IMMEDIATE 排他、回滚、SQLITE_BUSY 双连接排他、'' 转义 + 中文/引号/换行
@@ -7,22 +7,30 @@
 // SQLITE_BUSY → second_writer）、崩溃安全（WAL + 回滚）。
 //
 // 本模块不导入 api 类型（避免 api→db→repository 循环导入）：全部 I/O 为
-// JSON 字符串；db.at 解析并构造 Todo 视图。
+// JSON 字符串；db.at 解析并构造视图。
 //
-// 模式（schema_v=1；每次打开 quick_check 门禁，变更与读取共用入口）：
-//   todos(id INTEGER PRIMARY KEY, text TEXT NOT NULL, done INTEGER NOT NULL)
+// 模式（TODO-004 起 schema_v=2）：
+//   work_items(id INTEGER PRIMARY KEY, kind, title, status, parent_id,
+//              due_date, sort_order, source_ref, notes, rev,
+//              created_at, updated_at)
+//   item_links(id INTEGER PRIMARY KEY, from_id, to_id, kind)  -- depends|contributes
 //   meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)   -- schema_v, next_id
+// v1（todos(id,text,done)）由 upgrade_v1 一次性升级：先 VACUUM INTO 原件快照
+// （todos.db.v1.bak），再在单事务内建 v2 表、按 id 迁移为 kind='action' 工作项
+// （done=1 → status='done'），保留 next_id 水位后删除 todos；任一步失败回滚，
+// 原库不变，可重试。陌生结构（schema_v != 1/2 或含他方表）纯读拒绝、零写入。
+//
 // 写路径：data_dir 建目录 → sqlite.open → quick_check → BEGIN IMMEDIATE →
-//   以 DB 当前状态做检查（存在性/空白）→ 写入 → COMMIT → 备份（VACUUM INTO）。
+//   以 DB 当前状态做检查 → 写入 → COMMIT → 备份（VACUUM INTO）。
 //   任一步失败 → ROLLBACK + 结构化错误，绝无部分状态。
-// ID：meta.next_id 单调分配器，与 MAX(id) 取大；删除最大 ID 后不复用（AC-02）。
-// 种子：绝无运行时种子（AC-01 全新库为空）；旧内存演示样本只在测试 fixture
-//   （tests/basic/fixtures/seed_demo.json）中，由测试工具直接写入隔离库。
+// ID：meta.next_id 单调分配器，与 MAX(id) 取大；删除最大 ID 后不复用。
+// 兼容：/api/todos 面继续由同一份 work_items 提供（kind='action'），旧调用
+//   行为与错误码不变。
+// 种子：绝无运行时种子（全新库为空）；旧内存演示样本只在测试 fixture 中。
 // 备份：每次成功变更后 VACUUM INTO todos.db.bak（一致性单文件快照，best-effort）；
 //   打开遇 corrupt → 先试 bak 校验恢复（原件保留为 todos.db.corrupt），失败则
-//   明确报错，绝不静默重建覆盖（AC-03/V-03）。
-// 故障注入：AUTO_TODO_FAULT=write_fail|commit_fail|after_commit_fail（仅测试，
-//   语义见各写入口注释；verify_basic 用它做提交中断回放）。
+//   明确报错，绝不静默重建覆盖。
+// 故障注入：AUTO_TODO_FAULT=write_fail|commit_fail|after_commit_fail（仅测试）。
 
 use auto.env
 use auto.json
@@ -67,6 +75,10 @@ fn bak_path() str {
     return data_dir() + "/todos.db.bak"
 }
 
+fn v1_snapshot_path() str {
+    return data_dir() + "/todos.db.v1.bak"
+}
+
 // ═══════════════════════════════════════════════════════════
 // 基础助手
 // ═══════════════════════════════════════════════════════════
@@ -89,7 +101,7 @@ fn parse_int(s str) int {
             i = 1
         }
     }
-    while i < n {
+    for i < n {
         var cp int = s.char_at(i)
         if cp >= 48 {
             if cp <= 57 {
@@ -135,7 +147,7 @@ fn ok_envelope(todo_json str, count int) str {
 
 fn row_to_todo_json(row List<str>) str {
     var done str = "false"
-    if row[2] == "1" {
+    if row[2] == "done" {
         done = "true"
     }
     var s str = "{\"id\":" + row[0] + ",\"text\":" + json.encode(row[1]) + ",\"done\":" + done + "}"
@@ -146,7 +158,7 @@ fn row_to_todo_json(row List<str>) str {
 // 打开与 schema 门禁
 // ═══════════════════════════════════════════════════════════
 
-/// 对单个库文件做结构校验：连接 + quick_check。返回 "" 或 "corrupt"。
+/// 对单个库文件做结构校验：连接 + quick_check。返回 "" 或 "corrupt"/"storage_unwritable"。
 /// 独立函数作用域保证连接 RAII 关闭，供恢复路径在无连接时拷贝文件。
 fn verify_db_file(path str) str {
     var db SqliteDb = sqlite.open(path)
@@ -167,10 +179,11 @@ fn verify_db_file(path str) str {
 }
 
 /// 打开门禁（读/写共用）：恢复标记 → quick_check → 版本路由 → （仅认可路径）
-/// WAL/DDL/初始化。返回 ""；失败码：storage_unwritable | corrupt | schema_unsupported。
+/// WAL/DDL/初始化/升级。返回 ""；失败码：storage_unwritable | corrupt |
+/// schema_unsupported | upgrade_failed | second_writer。
 /// 版本校验先于任何写（含 WAL 头与 DDL）：未知/外来结构拒绝且原件字节不动。
 fn ensure_schema() str {
-    // 恢复进行中/失败残留：绝不静默重建空库覆盖（AC-03）
+    // 恢复进行中/失败残留：绝不静默重建空库覆盖
     if fs.exists(db_path() + ".recovering") {
         return "corrupt"
     }
@@ -189,75 +202,169 @@ fn ensure_schema() str {
     if row0[0] != "ok" {
         return "corrupt"
     }
-    // 版本路由（纯读）：meta/todos 存在性与 schema_v 决定路径
+    // 版本路由（纯读）：meta 存在性 + schema_v 决定路径
     var have_meta bool = table_exists(db, "meta")
     var have_todos bool = table_exists(db, "todos")
+    var have_items bool = table_exists(db, "work_items")
     var sv str = ""
     if have_meta {
         sv = meta_get_on(db, "schema_v")
-        if sv != "" {
-            if sv != "1" {
-                // 未知版本：拒绝，绝不写入（WAL/DDL 都可能改文件）
-                return "schema_unsupported"
-            }
-        } else {
-            // meta 在而无版本行：仅 v1 初始化中断（todos 已建且为空）可补齐；
-            // 其余一律外来结构，拒绝
-            if have_todos == false {
-                return "schema_unsupported"
-            }
-            var cnt_rows List<List<str>> = db.query("SELECT COUNT(*) FROM todos")
-            if cnt_rows.len() > 0 {
-                var c = cnt_rows[0]
-                if parse_int(c[0]) > 0 {
-                    return "schema_unsupported"
-                }
-            }
-            // F-02：库内不得有 meta/todos 之外的用户表——含他方表的数据文件
-            // 是外来结构，补齐同样等于静默收编，纯读拒绝
-            var extra_rows List<List<str>> = db.query("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name!='meta' AND name!='todos'")
-            if extra_rows.len() > 0 {
-                var ec = extra_rows[0]
-                if parse_int(ec[0]) > 0 {
-                    return "schema_unsupported"
-                }
-            }
-        }
-    } else {
-        if have_todos {
-            // 无 meta 而有 todos：外来结构，拒绝
+    }
+    if sv == "2" {
+        // v2 既有库：结构必须完整且无他方表（纯读校验后零写入快路径）
+        if have_items == false {
             return "schema_unsupported"
         }
-        // F-02：无 meta 无 todos 时仅真空库（零表）允许全新初始化；
-        // 含任何表（含 sqlite 内部表）的数据文件是外来结构，纯读拒绝，
-        // 绝不把他人库文件收编为全新 todo 库
-        var all_rows List<List<str>> = db.query("SELECT COUNT(*) FROM sqlite_master WHERE type='table'")
-        if all_rows.len() > 0 {
-            var ac = all_rows[0]
-            if parse_int(ac[0]) > 0 {
-                return "schema_unsupported"
-            }
+        if extra_table_count(db, true) > 0 {
+            return "schema_unsupported"
         }
+        return ""
     }
-    // ── 以下为认可路径（v1 既有库 = 零写入快路径；全新/中断库 = 补齐）──
+    if sv == "1" {
+        // v1 既有库：可恢复升级路径（原件快照 + 单事务迁移）
+        if have_todos == false {
+            return "schema_unsupported"
+        }
+        if extra_table_count(db, false) > 0 {
+            return "schema_unsupported"
+        }
+        return upgrade_v1(db)
+    }
+    if sv != "" {
+        // 未知版本：拒绝，绝不写入（WAL/DDL 都可能改文件）
+        return "schema_unsupported"
+    }
+    // sv == ""：全新库、v1 初始化中断（空 todos）或外来结构
+    if have_items {
+        // 有 v2 表而无版本行：外来/损坏结构，拒绝
+        return "schema_unsupported"
+    }
+    if have_todos {
+        // 无 meta 而有 todos：外来结构，拒绝
+        return "schema_unsupported"
+    }
+    // 仅真空库（零用户表）允许全新初始化；含任何用户表即外来结构，
+    // 纯读拒绝，绝不把他人库文件收编为全新 todo 库
+    if extra_table_count(db, true) > 0 {
+        return "schema_unsupported"
+    }
+    // ── 认可路径：全新/中断库初始化（空库 = 0 任务，无种子）──
     db.exec("PRAGMA journal_mode=WAL")
     if have_meta == false {
-        db.exec("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
-    }
-    if have_todos == false {
-        db.exec("CREATE TABLE IF NOT EXISTS todos(id INTEGER PRIMARY KEY, text TEXT NOT NULL, done INTEGER NOT NULL DEFAULT 0)")
-    }
-    if sv == "" {
-        // 全新库或 v1 初始化中断：版本与分配器初始化（空库 = 0 任务，无种子）
-        var w1 int = db.exec("INSERT OR IGNORE INTO meta(k, v) VALUES('schema_v', '1')")
-        var w2 int = db.exec("INSERT OR IGNORE INTO meta(k, v) VALUES('next_id', '1')")
-        if w1 < 0 {
-            return "storage_unwritable"
-        }
-        if w2 < 0 {
+        var m int = db.exec("CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+        if m < 0 {
             return "storage_unwritable"
         }
     }
+    if create_v2_tables(db) < 0 {
+        return "storage_unwritable"
+    }
+    var w1 int = db.exec("INSERT OR IGNORE INTO meta(k, v) VALUES('schema_v', '2')")
+    var w2 int = db.exec("INSERT OR IGNORE INTO meta(k, v) VALUES('next_id', '1')")
+    if w1 < 0 {
+        return "storage_unwritable"
+    }
+    if w2 < 0 {
+        return "storage_unwritable"
+    }
+    return ""
+}
+
+/// 非本应用的用户表计数（排除 sqlite_* 内部表）。
+/// v2 白名单：meta/work_items/item_links；v1 白名单：meta/todos。
+fn extra_table_count(db SqliteDb, v2 bool) int {
+    var sql str = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('meta','todos')"
+    if v2 {
+        sql = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('meta','work_items','item_links')"
+    }
+    var rows List<List<str>> = db.query(sql)
+    if rows.len() > 0 {
+        var row0 = rows[0]
+        return parse_int(row0[0])
+    }
+    return 0
+}
+
+fn create_v2_tables(db SqliteDb) int {
+    var a int = db.exec("CREATE TABLE IF NOT EXISTS work_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, parent_id INTEGER NOT NULL DEFAULT 0, due_date TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, source_ref TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', rev INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')")
+    if a < 0 {
+        return -1
+    }
+    var b int = db.exec("CREATE TABLE IF NOT EXISTS item_links(id INTEGER PRIMARY KEY, from_id INTEGER NOT NULL, to_id INTEGER NOT NULL, kind TEXT NOT NULL)")
+    if b < 0 {
+        return -1
+    }
+    return 0
+}
+
+/// v1 → v2 可重试升级。
+///   1. VACUUM INTO todos.db.v1.bak（原件快照，成功前不动主库数据）
+///   2. BEGIN IMMEDIATE：建 v2 表 → 按 id 迁移 → 保留 next_id 水位 →
+///      schema_v=2 → DROP todos → COMMIT
+///   失败：ROLLBACK + "upgrade_failed"（原库字节不变，重开可重试）。
+fn upgrade_v1(db SqliteDb) str {
+    var snap str = v1_snapshot_path()
+    fs_delete(snap)
+    var v int = db.exec("VACUUM INTO " + sql_str(snap))
+    if v < 0 {
+        return "upgrade_failed"
+    }
+    if verify_db_file(snap) != "" {
+        return "upgrade_failed"
+    }
+    var begin int = db.exec("BEGIN IMMEDIATE")
+    if begin < 0 {
+        return "upgrade_failed"
+    }
+    if create_v2_tables(db) < 0 {
+        db.exec("ROLLBACK")
+        return "upgrade_failed"
+    }
+    // 旧 ID / 原文 / done 原样映射；sort_order=id 保持旧列表顺序
+    var cp int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, created_at, updated_at) SELECT id, 'action', text, CASE WHEN done = 1 THEN 'done' ELSE 'todo' END, 0, '', id, '', '', 1, datetime('now','localtime'), datetime('now','localtime') FROM todos")
+    if cp < 0 {
+        db.exec("ROLLBACK")
+        return "upgrade_failed"
+    }
+    // 下一 ID 水位：meta.next_id 与 MAX(id)+1 取大（删除最大 ID 后不复用）
+    var w int = 1
+    var mrows List<List<str>> = db.query("SELECT v FROM meta WHERE k='next_id'")
+    if mrows.len() > 0 {
+        var mrow = mrows[0]
+        var c int = parse_int(mrow[0])
+        if c > w {
+            w = c
+        }
+    }
+    var trows List<List<str>> = db.query("SELECT COALESCE(MAX(id), 0) FROM todos")
+    if trows.len() > 0 {
+        var trow = trows[0]
+        var mx int = parse_int(trow[0]) + 1
+        if mx > w {
+            w = mx
+        }
+    }
+    var s1 int = db.exec("INSERT INTO meta(k, v) VALUES('schema_v', '2') ON CONFLICT(k) DO UPDATE SET v='2'")
+    if s1 < 0 {
+        db.exec("ROLLBACK")
+        return "upgrade_failed"
+    }
+    var s2 int = db.exec("INSERT INTO meta(k, v) VALUES('next_id', " + json.encode(w) + ") ON CONFLICT(k) DO UPDATE SET v=" + json.encode(w))
+    if s2 < 0 {
+        db.exec("ROLLBACK")
+        return "upgrade_failed"
+    }
+    var drop int = db.exec("DROP TABLE todos")
+    if drop < 0 {
+        db.exec("ROLLBACK")
+        return "upgrade_failed"
+    }
+    var commit int = db.exec("COMMIT")
+    if commit < 0 {
+        return "upgrade_failed"
+    }
+    // 升级本身即一次成功变更：刷新一致性备份
+    backup_after_commit(db)
     return ""
 }
 
@@ -273,8 +380,9 @@ fn table_exists(db SqliteDb, name str) bool {
     return false
 }
 
-/// 变更/读取共用入口。corrupt 时尝试一次备份恢复（AC-03/V-03）。
-/// 返回 ""；失败码：storage_unwritable | corrupt | schema_unsupported。
+/// 变更/读取共用入口。corrupt 时尝试一次备份恢复。
+/// 返回 ""；失败码：storage_unwritable | corrupt | schema_unsupported |
+/// upgrade_failed | second_writer。
 pub fn open_repository() str {
     var err str = ensure_schema()
     if err != "corrupt" {
@@ -291,9 +399,7 @@ pub fn open_repository() str {
 ///   bak 在且 quick_check 通过 → 打标记 → 复核主件仍损坏（并发守卫）→
 ///   删损坏主件 → VACUUM INTO 复制 bak→主件 → 复验 → 清标记。
 ///   任一步失败保持 corrupt（标记挡住静默重建，bak 完好可重试）；
-///   bak 不可用时主件字节保持不动（V-03 原件哈希不变）。
-/// a2r 发射器无 fs.copy 映射，文件级复制经 SQLite VACUUM INTO 完成。
-/// 单写者合同下同一时刻至多一个恢复者；复核守卫拦截标记写入前后的窄窗竞争。
+///   bak 不可用时主件字节保持不动（原件哈希不变）。
 fn try_recover() str {
     var mp str = db_path()
     var bp str = bak_path()
@@ -305,7 +411,6 @@ fn try_recover() str {
     }
     // 并发守卫：验证 bak 期间他方可能已完成恢复——主件真实存在且已有效
     // 则清标记放行（标记由完成者或本路径清除，绝不残留成永久 corrupt）。
-    // fs.exists 先于 verify_db_file：后者对缺失路径会经 sqlite.open 建空文件。
     if fs.exists(mp) {
         if verify_db_file(mp) == "" {
             fs_delete(mp + ".recovering")
@@ -329,7 +434,6 @@ fn try_recover() str {
 }
 
 /// 每次成功变更后的备份（best-effort：主提交已持久；备份失败不回滚用户数据）。
-/// VACUUM INTO 生成一致性单文件快照，规避 WAL 拷贝窗口。
 fn backup_after_commit(db SqliteDb) {
     var bp str = bak_path()
     fs_delete(bp)
@@ -346,8 +450,7 @@ fn meta_get_on(db SqliteDb, k str) str {
     return ""
 }
 
-/// 单调 ID 分配器：max(meta.next_id, MAX(id)+1, 1)。
-/// 删除最大 ID 后分配器不回退（AC-02 不复用）。
+/// 单调 ID 分配器：max(meta.next_id, MAX(work_items.id)+1, 1)。
 fn next_id_on(db SqliteDb) int {
     var v int = 1
     var mrows List<List<str>> = db.query("SELECT v FROM meta WHERE k='next_id'")
@@ -358,7 +461,7 @@ fn next_id_on(db SqliteDb) int {
             v = c
         }
     }
-    var rows List<List<str>> = db.query("SELECT COALESCE(MAX(id), 0) FROM todos")
+    var rows List<List<str>> = db.query("SELECT COALESCE(MAX(id), 0) FROM work_items")
     if rows.len() > 0 {
         var row0 = rows[0]
         var m int = parse_int(row0[0]) + 1
@@ -375,39 +478,672 @@ fn bump_next_id_on(db SqliteDb, used int) int {
     return db.exec("INSERT INTO meta(k, v) VALUES('next_id', " + json.encode(nv) + ") ON CONFLICT(k) DO UPDATE SET v=" + json.encode(nv))
 }
 
+/// 当日本地日期（YYYY-MM-DD，SQLite 计算，前端不持时钟）
+fn today_on(db SqliteDb) str {
+    var rows List<List<str>> = db.query("SELECT date('now','localtime')")
+    if rows.len() > 0 {
+        var row0 = rows[0]
+        return row0[0]
+    }
+    return ""
+}
+
 // ═══════════════════════════════════════════════════════════
-// 读取
+// 工作项：工具
 // ═══════════════════════════════════════════════════════════
 
-/// 全量任务（id 升序 = 插入序）。信封：{"ok":..,"err_code":..,"todos":[..]}
+fn valid_kind(k str) bool {
+    if k == "goal" {
+        return true
+    }
+    if k == "roadmap" {
+        return true
+    }
+    if k == "milestone" {
+        return true
+    }
+    if k == "plan" {
+        return true
+    }
+    if k == "phase" {
+        return true
+    }
+    if k == "action" {
+        return true
+    }
+    return false
+}
+
+fn is_column(s str) bool {
+    if s == "todo" {
+        return true
+    }
+    if s == "doing" {
+        return true
+    }
+    if s == "review" {
+        return true
+    }
+    if s == "done" {
+        return true
+    }
+    return false
+}
+
+fn row_to_item_json(row List<str>) str {
+    var s str = "{\"id\":" + row[0]
+    s = s + ",\"kind\":" + json.encode(row[1])
+    s = s + ",\"title\":" + json.encode(row[2])
+    s = s + ",\"status\":" + json.encode(row[3])
+    s = s + ",\"parent_id\":" + row[4]
+    s = s + ",\"due_date\":" + json.encode(row[5])
+    s = s + ",\"sort_order\":" + row[6]
+    s = s + ",\"source_ref\":" + json.encode(row[7])
+    s = s + ",\"notes\":" + json.encode(row[8])
+    s = s + ",\"rev\":" + row[9]
+    s = s + "}"
+    return s
+}
+
+fn item_err(code str, detail str) str {
+    return "{\"ok\":false,\"err_code\":" + json.encode(code) + ",\"err_detail\":" + json.encode(detail) + ",\"item\":{\"id\":-1,\"kind\":\"\",\"title\":\"\",\"status\":\"todo\",\"parent_id\":0,\"due_date\":\"\",\"sort_order\":0,\"source_ref\":\"\",\"notes\":\"\",\"rev\":0}}"
+}
+
+fn item_ok(item_json str) str {
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"item\":" + item_json + "}"
+}
+
+fn items_ok(items_json str, today str, next_id int) str {
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"items\":" + items_json + ",\"today\":" + json.encode(today) + ",\"next_id\":" + json.encode(next_id) + "}"
+}
+
+fn read_item(db SqliteDb, id int) str {
+    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev FROM work_items WHERE id=" + json.encode(id))
+    if rows.len() < 1 {
+        return ""
+    }
+    var row0 = rows[0]
+    return row_to_item_json(row0)
+}
+
+fn item_exists(db SqliteDb, id int) bool {
+    var rows List<List<str>> = db.query("SELECT COUNT(*) FROM work_items WHERE id=" + json.encode(id))
+    if rows.len() > 0 {
+        var row0 = rows[0]
+        if parse_int(row0[0]) > 0 {
+            return true
+        }
+    }
+    return false
+}
+
+/// 祖先环检查：new_parent 的父链中若出现 id → 拒绝。
+fn parent_cycle(db SqliteDb, id int, new_parent int) bool {
+    var cur int = new_parent
+    var steps int = 0
+    for steps < 1000 {
+        if cur <= 0 {
+            return false
+        }
+        if cur == id {
+            return true
+        }
+        var rows List<List<str>> = db.query("SELECT parent_id FROM work_items WHERE id=" + json.encode(cur))
+        if rows.len() < 1 {
+            return false
+        }
+        var row0 = rows[0]
+        cur = parse_int(row0[0])
+        steps = steps + 1
+    }
+    return true
+}
+
+/// 依赖可达性：从 start 沿 depends 边能否到达 goal_id。
+fn depends_reaches(db SqliteDb, start int, goal_id int) bool {
+    var seen []int = []
+    var queue []int = []
+    queue.push(start)
+    var guard int = 0
+    for guard < 10000 {
+        if queue.len() < 1 {
+            return false
+        }
+        var cur int = queue[queue.len() - 1]
+        queue.pop()
+        if cur == goal_id {
+            return true
+        }
+        var known bool = false
+        var k int = 0
+        for k < seen.len() {
+            if seen[k] == cur {
+                known = true
+            }
+            k = k + 1
+        }
+        if known == false {
+            seen.push(cur)
+            var rows List<List<str>> = db.query("SELECT to_id FROM item_links WHERE kind='depends' AND from_id=" + json.encode(cur))
+            var i int = 0
+            for i < rows.len() {
+                var row0 = rows[i]
+                queue.push(parse_int(row0[0]))
+                i = i + 1
+            }
+        }
+        guard = guard + 1
+    }
+    return true
+}
+
+/// 列内 ID（升序，可排除某 ID）
+fn column_ids(db SqliteDb, status str, exclude int) []int {
+    var out []int = []
+    var rows List<List<str>> = db.query("SELECT id FROM work_items WHERE status=" + sql_str(status) + " ORDER BY sort_order ASC, id ASC")
+    var i int = 0
+    for i < rows.len() {
+        var row0 = rows[i]
+        var v int = parse_int(row0[0])
+        if v != exclude {
+            out.push(v)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn renumber_column(db SqliteDb, status str) {
+    var ids []int = column_ids(db, status, -1)
+    var i int = 0
+    for i < ids.len() {
+        db.exec("UPDATE work_items SET sort_order=" + json.encode(i) + " WHERE id=" + json.encode(ids[i]))
+        i = i + 1
+    }
+}
+
+fn column_tail(db SqliteDb, status str) int {
+    var rows List<List<str>> = db.query("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM work_items WHERE status=" + sql_str(status))
+    if rows.len() > 0 {
+        var row0 = rows[0]
+        return parse_int(row0[0])
+    }
+    return 0
+}
+
+fn links_rows_json(rows List<List<str>>) str {
+    var out str = "["
+    var i int = 0
+    for i < rows.len() {
+        var row0 = rows[i]
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + "{\"id\":" + row0[0] + ",\"from_id\":" + row0[1] + ",\"to_id\":" + row0[2] + ",\"kind\":" + json.encode(row0[3]) + "}"
+        i = i + 1
+    }
+    out = out + "]"
+    return out
+}
+
+// ═══════════════════════════════════════════════════════════
+// 工作项：读取
+// ═══════════════════════════════════════════════════════════
+
+/// 全部工作项（sort_order, id 升序）。信封：
+/// {"ok":..,"err_code":..,"items":[..],"today":"YYYY-MM-DD","next_id":n}
+pub fn repo_items() str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"err_detail\":" + json.encode(sqlite.last_error()) + ",\"items\":[],\"today\":\"\",\"next_id\":0}"
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev FROM work_items ORDER BY sort_order ASC, id ASC")
+    var out str = "["
+    var i int = 0
+    for i < rows.len() {
+        var row0 = rows[i]
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + row_to_item_json(row0)
+        i = i + 1
+    }
+    out = out + "]"
+    return items_ok(out, today_on(db), next_id_on(db))
+}
+
+/// 关系全量读取。
+pub fn repo_links() str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"err_detail\":" + json.encode(sqlite.last_error()) + ",\"links\":[]}"
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var rows List<List<str>> = db.query("SELECT id, from_id, to_id, kind FROM item_links ORDER BY id ASC")
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"links\":" + links_rows_json(rows) + "}"
+}
+
+// ═══════════════════════════════════════════════════════════
+// 工作项：变更
+// ═══════════════════════════════════════════════════════════
+
+pub fn repo_item_create(kind str, title str, parent_id int, due_date str) str {
+    if is_blank_text(title) {
+        return item_err("blank_input", "work item title must not be blank")
+    }
+    if valid_kind(kind) == false {
+        return item_err("invalid_kind", "kind must be goal|roadmap|milestone|plan|phase|action")
+    }
+    var oerr str = open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return item_err(oerr, lerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var begin int = db.exec("BEGIN IMMEDIATE")
+    if begin < 0 {
+        return item_err("second_writer", "another writer holds the storage lock")
+    }
+    if fault() == "write_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=write_fail")
+    }
+    if parent_id > 0 {
+        if item_exists(db, parent_id) == false {
+            db.exec("ROLLBACK")
+            return item_err("not_found", "parent work item does not exist")
+        }
+        // 新项尚无子项，自挂/环不可能；仍校验父项不是自身（id 尚未分配）
+    }
+    var id int = next_id_on(db)
+    if parent_cycle(db, id, parent_id) {
+        db.exec("ROLLBACK")
+        return item_err("cycle_rejected", "parent chain would cycle")
+    }
+    var ord int = column_tail(db, "todo")
+    var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, created_at, updated_at) VALUES(" + json.encode(id) + ", " + sql_str(kind) + ", " + sql_str(title) + ", 'todo', " + json.encode(parent_id) + ", " + sql_str(due_date) + ", " + json.encode(ord) + ", '', '', 1, datetime('now','localtime'), datetime('now','localtime'))")
+    if ins < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    var bump int = bump_next_id_on(db, id)
+    if bump < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    if fault() == "commit_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=commit_fail (rolled back, no partial state)")
+    }
+    var commit int = db.exec("COMMIT")
+    if commit < 0 {
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    backup_after_commit(db)
+    if fault() == "after_commit_fail" {
+        return item_err("fault_injected", "AUTO_TODO_FAULT=after_commit_fail (committed before the failure report)")
+    }
+    return item_ok(read_item(db, id))
+}
+
+/// 更新标题/状态/日期/父项/来源。expected_rev > 0 时做乐观并发校验。
+pub fn repo_item_update(id int, title str, status str, due_date str, parent_id int, expected_rev int) str {
+    if is_blank_text(title) {
+        return item_err("blank_input", "work item title must not be blank")
+    }
+    if is_column(status) == false {
+        return item_err("invalid_status", "status must be todo|doing|review|done")
+    }
+    var oerr str = open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return item_err(oerr, lerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var begin int = db.exec("BEGIN IMMEDIATE")
+    if begin < 0 {
+        return item_err("second_writer", "another writer holds the storage lock")
+    }
+    if fault() == "write_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=write_fail")
+    }
+    var cur str = read_item(db, id)
+    if cur == "" {
+        db.exec("ROLLBACK")
+        return item_err("not_found", "no work item with the given id")
+    }
+    var cur_js = json.parse(cur)
+    var cur_rev int = json.as_int(json.get(cur_js, "rev"))
+    if expected_rev > 0 {
+        if cur_rev != expected_rev {
+            db.exec("ROLLBACK")
+            return item_err("stale_revision", "work item changed since it was loaded")
+        }
+    }
+    if parent_id > 0 {
+        if parent_id == id {
+            db.exec("ROLLBACK")
+            return item_err("cycle_rejected", "a work item cannot be its own parent")
+        }
+        if item_exists(db, parent_id) == false {
+            db.exec("ROLLBACK")
+            return item_err("not_found", "parent work item does not exist")
+        }
+        if parent_cycle(db, id, parent_id) {
+            db.exec("ROLLBACK")
+            return item_err("cycle_rejected", "parent chain would cycle")
+        }
+    }
+    var ord int = column_tail(db, status)
+    var cur_status str = json.as_string(json.get(cur_js, "status"))
+    if cur_status == status {
+        // 同列编辑不动列内位置（只改字段），否则会把条目意外甩到列尾
+        var ord_rows List<List<str>> = db.query("SELECT sort_order FROM work_items WHERE id=" + json.encode(id))
+        if ord_rows.len() > 0 {
+            var orow = ord_rows[0]
+            ord = parse_int(orow[0])
+        }
+    }
+    var nrev int = cur_rev + 1
+    var upd int = db.exec("UPDATE work_items SET title=" + sql_str(title) + ", status=" + sql_str(status) + ", due_date=" + sql_str(due_date) + ", parent_id=" + json.encode(parent_id) + ", sort_order=" + json.encode(ord) + ", rev=" + json.encode(nrev) + ", updated_at=datetime('now','localtime') WHERE id=" + json.encode(id))
+    if upd < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    renumber_column(db, status)
+    if cur_status != status {
+        // 换列：旧列也要压紧，否则会留下空洞并放大 sort_order
+        renumber_column(db, cur_status)
+    }
+    if fault() == "commit_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=commit_fail (rolled back, no partial state)")
+    }
+    var commit int = db.exec("COMMIT")
+    if commit < 0 {
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    backup_after_commit(db)
+    if fault() == "after_commit_fail" {
+        return item_err("fault_injected", "AUTO_TODO_FAULT=after_commit_fail (committed before the failure report)")
+    }
+    return item_ok(read_item(db, id))
+}
+
+/// 看板移动/重排：目标列 + 目标位（用户可见序）。同列相邻交换 = 一次调用。
+pub fn repo_item_move(id int, status str, order int) str {
+    if is_column(status) == false {
+        return item_err("invalid_status", "status must be todo|doing|review|done")
+    }
+    var oerr str = open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return item_err(oerr, lerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var begin int = db.exec("BEGIN IMMEDIATE")
+    if begin < 0 {
+        return item_err("second_writer", "another writer holds the storage lock")
+    }
+    if fault() == "write_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=write_fail")
+    }
+    var cur str = read_item(db, id)
+    if cur == "" {
+        db.exec("ROLLBACK")
+        return item_err("not_found", "no work item with the given id")
+    }
+    var cur_js = json.parse(cur)
+    var old_status str = json.as_string(json.get(cur_js, "status"))
+    var cur_rev int = json.as_int(json.get(cur_js, "rev"))
+    // 目标列有序 ID（排除自身）后按目标位插入
+    var ids []int = column_ids(db, status, id)
+    var pos int = order
+    if pos < 0 {
+        pos = 0
+    }
+    if pos > ids.len() {
+        pos = ids.len()
+    }
+    var rebuilt []int = []
+    var i int = 0
+    for i < ids.len() {
+        if i == pos {
+            rebuilt.push(id)
+        }
+        rebuilt.push(ids[i])
+        i = i + 1
+    }
+    if pos >= ids.len() {
+        rebuilt.push(id)
+    }
+    var nrev int = cur_rev + 1
+    var j int = 0
+    for j < rebuilt.len() {
+        db.exec("UPDATE work_items SET status=" + sql_str(status) + ", sort_order=" + json.encode(j) + ", rev=" + json.encode(nrev) + ", updated_at=datetime('now','localtime') WHERE id=" + json.encode(rebuilt[j]))
+        j = j + 1
+    }
+    if old_status != status {
+        renumber_column(db, old_status)
+    }
+    if fault() == "commit_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=commit_fail (rolled back, no partial state)")
+    }
+    var commit int = db.exec("COMMIT")
+    if commit < 0 {
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    backup_after_commit(db)
+    if fault() == "after_commit_fail" {
+        return item_err("fault_injected", "AUTO_TODO_FAULT=after_commit_fail (committed before the failure report)")
+    }
+    return item_ok(read_item(db, id))
+}
+
+/// 删除：子项改挂被删项的父项（不留悬空父），相关关系一并删除。
+pub fn repo_item_delete(id int) str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        return err_envelope(oerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var begin int = db.exec("BEGIN IMMEDIATE")
+    if begin < 0 {
+        return err_detail_envelope("second_writer", "another writer holds the storage lock")
+    }
+    if fault() == "write_fail" {
+        db.exec("ROLLBACK")
+        return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=write_fail")
+    }
+    var cur str = read_item(db, id)
+    if cur == "" {
+        db.exec("ROLLBACK")
+        return err_detail_envelope("not_found", "no work item with the given id")
+    }
+    var cur_js = json.parse(cur)
+    var parent_id int = json.as_int(json.get(cur_js, "parent_id"))
+    var kids int = db.exec("UPDATE work_items SET parent_id=" + json.encode(parent_id) + " WHERE parent_id=" + json.encode(id))
+    if kids < 0 {
+        db.exec("ROLLBACK")
+        return err_envelope("storage_unwritable")
+    }
+    var l1 int = db.exec("DELETE FROM item_links WHERE from_id=" + json.encode(id) + " OR to_id=" + json.encode(id))
+    if l1 < 0 {
+        db.exec("ROLLBACK")
+        return err_envelope("storage_unwritable")
+    }
+    var del_status str = json.as_string(json.get(cur_js, "status"))
+    var del int = db.exec("DELETE FROM work_items WHERE id=" + json.encode(id))
+    if del < 0 {
+        db.exec("ROLLBACK")
+        return err_envelope("storage_unwritable")
+    }
+    // 列内压紧在事务内完成（提交后不得再有未提交写入）
+    renumber_column(db, del_status)
+    if fault() == "commit_fail" {
+        db.exec("ROLLBACK")
+        return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=commit_fail (rolled back, no partial state)")
+    }
+    var commit int = db.exec("COMMIT")
+    if commit < 0 {
+        return err_envelope("storage_unwritable")
+    }
+    backup_after_commit(db)
+    if fault() == "after_commit_fail" {
+        return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=after_commit_fail (committed before the failure report)")
+    }
+    var js = json.parse(cur)
+    var was_done bool = json.as_string(json.get(js, "status")) == "done"
+    return ok_envelope("{\"id\":" + json.encode(id) + ",\"text\":" + json.encode(json.as_string(json.get(js, "title"))) + ",\"done\":" + json.encode(was_done) + "}", 1)
+}
+
+// ═══════════════════════════════════════════════════════════
+// 关系：依赖 / 贡献
+// ═══════════════════════════════════════════════════════════
+
+fn link_err(code str, detail str) str {
+    return "{\"ok\":false,\"err_code\":" + json.encode(code) + ",\"err_detail\":" + json.encode(detail) + ",\"link\":{\"id\":-1,\"from_id\":0,\"to_id\":0,\"kind\":\"\"}}"
+}
+
+/// 新增关系。kind = depends（拒绝原生依赖环）| contributes（同一项可被多处引用）。
+pub fn repo_link_add(from_id int, to_id int, kind str) str {
+    if kind != "depends" {
+        if kind != "contributes" {
+            return link_err("invalid_kind", "link kind must be depends|contributes")
+        }
+    }
+    if from_id == to_id {
+        return link_err("cycle_rejected", "a work item cannot link to itself")
+    }
+    var oerr str = open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return link_err(oerr, lerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var begin int = db.exec("BEGIN IMMEDIATE")
+    if begin < 0 {
+        return link_err("second_writer", "another writer holds the storage lock")
+    }
+    if fault() == "write_fail" {
+        db.exec("ROLLBACK")
+        return link_err("fault_injected", "AUTO_TODO_FAULT=write_fail")
+    }
+    if item_exists(db, from_id) == false {
+        db.exec("ROLLBACK")
+        return link_err("not_found", "source work item does not exist")
+    }
+    if item_exists(db, to_id) == false {
+        db.exec("ROLLBACK")
+        return link_err("not_found", "target work item does not exist")
+    }
+    var dup_rows List<List<str>> = db.query("SELECT COUNT(*) FROM item_links WHERE from_id=" + json.encode(from_id) + " AND to_id=" + json.encode(to_id) + " AND kind=" + sql_str(kind))
+    if dup_rows.len() > 0 {
+        var drow = dup_rows[0]
+        if parse_int(drow[0]) > 0 {
+            db.exec("ROLLBACK")
+            return link_err("duplicate_link", "the same link already exists")
+        }
+    }
+    if kind == "depends" {
+        // 环检查：若 to 已（直接/间接）依赖 from，则新增 from→to 成环
+        if depends_reaches(db, to_id, from_id) {
+            db.exec("ROLLBACK")
+            return link_err("cycle_rejected", "dependency cycle would be created")
+        }
+    }
+    var id int = 1
+    var id_rows List<List<str>> = db.query("SELECT COALESCE(MAX(id), 0) FROM item_links")
+    if id_rows.len() > 0 {
+        var irow = id_rows[0]
+        id = parse_int(irow[0]) + 1
+    }
+    var ins int = db.exec("INSERT INTO item_links(id, from_id, to_id, kind) VALUES(" + json.encode(id) + ", " + json.encode(from_id) + ", " + json.encode(to_id) + ", " + sql_str(kind) + ")")
+    if ins < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return link_err("storage_unwritable", lerr)
+    }
+    if fault() == "commit_fail" {
+        db.exec("ROLLBACK")
+        return link_err("fault_injected", "AUTO_TODO_FAULT=commit_fail (rolled back, no partial state)")
+    }
+    var commit int = db.exec("COMMIT")
+    if commit < 0 {
+        var lerr str = sqlite.last_error()
+        return link_err("storage_unwritable", lerr)
+    }
+    backup_after_commit(db)
+    if fault() == "after_commit_fail" {
+        return link_err("fault_injected", "AUTO_TODO_FAULT=after_commit_fail (committed before the failure report)")
+    }
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"link\":{\"id\":" + json.encode(id) + ",\"from_id\":" + json.encode(from_id) + ",\"to_id\":" + json.encode(to_id) + ",\"kind\":" + json.encode(kind) + "}}"
+}
+
+pub fn repo_link_delete(id int) str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        return err_envelope(oerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var begin int = db.exec("BEGIN IMMEDIATE")
+    if begin < 0 {
+        return err_detail_envelope("second_writer", "another writer holds the storage lock")
+    }
+    var rows List<List<str>> = db.query("SELECT id FROM item_links WHERE id=" + json.encode(id))
+    if rows.len() < 1 {
+        db.exec("ROLLBACK")
+        return err_detail_envelope("not_found", "no link with the given id")
+    }
+    var del int = db.exec("DELETE FROM item_links WHERE id=" + json.encode(id))
+    if del < 0 {
+        db.exec("ROLLBACK")
+        return err_envelope("storage_unwritable")
+    }
+    var commit int = db.exec("COMMIT")
+    if commit < 0 {
+        return err_envelope("storage_unwritable")
+    }
+    backup_after_commit(db)
+    return ok_envelope("{\"id\":-1,\"text\":\"\",\"done\":false}", 1)
+}
+
+// ═══════════════════════════════════════════════════════════
+// 兼容面（/api/todos）：同一份 work_items，kind='action'
+// ═══════════════════════════════════════════════════════════
+
+/// 全部行动项（sort_order, id 升序）。信封：{"ok":..,"err_code":..,"todos":[..]}
 pub fn repo_list() str {
     var oerr str = open_repository()
     if oerr != "" {
         return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"todos\":[]}"
     }
     var db SqliteDb = sqlite.open(db_path())
-    var rows List<List<str>> = db.query("SELECT id, text, done FROM todos ORDER BY id ASC")
+    var rows List<List<str>> = db.query("SELECT id, title, status FROM work_items WHERE kind='action' ORDER BY sort_order ASC, id ASC")
     var out str = "["
     var n int = rows.len()
-    for k in 0..n {
+    var k int = 0
+    for k < n {
         var row = rows[k]
         if k > 0 {
             out = out + ","
         }
         out = out + row_to_todo_json(row)
+        k = k + 1
     }
     out = out + "]"
     return "{\"ok\":true,\"err_code\":\"\",\"todos\":" + out + "}"
 }
-
-// ═══════════════════════════════════════════════════════════
-// 变更（BEGIN IMMEDIATE 门禁覆盖检查+写区间）
-// 故障注入语义：
-//   write_fail        → BEGIN 后立即回滚，报 fault_injected（模拟介质拒写）
-//   commit_fail       → 写入后回滚，报 fault_injected（模拟提交前中断；库无痕）
-//   after_commit_fail → 提交后报 fault_injected（模拟提交后崩溃；数据已持久，
-//                       无成功回执——重启后可见，恢复语义在 Spec 增量中说明）
-// ═══════════════════════════════════════════════════════════
 
 pub fn repo_create(text str) str {
     if is_blank_text(text) {
@@ -427,7 +1163,8 @@ pub fn repo_create(text str) str {
         return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=write_fail")
     }
     var id int = next_id_on(db)
-    var ins int = db.exec("INSERT INTO todos(id, text, done) VALUES(" + json.encode(id) + ", " + sql_str(text) + ", 0)")
+    var ord int = column_tail(db, "todo")
+    var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, created_at, updated_at) VALUES(" + json.encode(id) + ", 'action', " + sql_str(text) + ", 'todo', 0, '', " + json.encode(ord) + ", '', '', 1, datetime('now','localtime'), datetime('now','localtime'))")
     if ins < 0 {
         db.exec("ROLLBACK")
         return err_envelope("storage_unwritable")
@@ -471,16 +1208,16 @@ pub fn repo_update(id int, text str, done bool) str {
         db.exec("ROLLBACK")
         return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=write_fail")
     }
-    var rows List<List<str>> = db.query("SELECT id FROM todos WHERE id=" + json.encode(id))
+    var rows List<List<str>> = db.query("SELECT id FROM work_items WHERE id=" + json.encode(id) + " AND kind='action'")
     if rows.len() < 1 {
         db.exec("ROLLBACK")
         return err_detail_envelope("not_found", "no todo with the given id")
     }
-    var d int = 0
+    var st str = "todo"
     if done {
-        d = 1
+        st = "done"
     }
-    var upd int = db.exec("UPDATE todos SET text=" + sql_str(text) + ", done=" + json.encode(d) + " WHERE id=" + json.encode(id))
+    var upd int = db.exec("UPDATE work_items SET title=" + sql_str(text) + ", status=" + sql_str(st) + ", rev=rev+1, updated_at=datetime('now','localtime') WHERE id=" + json.encode(id))
     if upd < 0 {
         db.exec("ROLLBACK")
         return err_envelope("storage_unwritable")
@@ -516,13 +1253,24 @@ pub fn repo_delete(id int) str {
         db.exec("ROLLBACK")
         return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=write_fail")
     }
-    var rows List<List<str>> = db.query("SELECT text, done FROM todos WHERE id=" + json.encode(id))
+    var rows List<List<str>> = db.query("SELECT title, status, parent_id FROM work_items WHERE id=" + json.encode(id) + " AND kind='action'")
     if rows.len() < 1 {
         db.exec("ROLLBACK")
         return err_detail_envelope("not_found", "no todo with the given id")
     }
     var row0 = rows[0]
-    var del int = db.exec("DELETE FROM todos WHERE id=" + json.encode(id))
+    var parent_id int = parse_int(row0[2])
+    var k int = db.exec("UPDATE work_items SET parent_id=" + json.encode(parent_id) + " WHERE parent_id=" + json.encode(id))
+    if k < 0 {
+        db.exec("ROLLBACK")
+        return err_envelope("storage_unwritable")
+    }
+    var l int = db.exec("DELETE FROM item_links WHERE from_id=" + json.encode(id) + " OR to_id=" + json.encode(id))
+    if l < 0 {
+        db.exec("ROLLBACK")
+        return err_envelope("storage_unwritable")
+    }
+    var del int = db.exec("DELETE FROM work_items WHERE id=" + json.encode(id))
     if del < 0 {
         db.exec("ROLLBACK")
         return err_envelope("storage_unwritable")
@@ -541,14 +1289,14 @@ pub fn repo_delete(id int) str {
         return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=after_commit_fail (committed before the failure report; recovery from backup keeps the committed item)")
     }
     var done str = "false"
-    if row0[1] == "1" {
+    if row0[1] == "done" {
         done = "true"
     }
     var todo str = "{\"id\":" + json.encode(id) + ",\"text\":" + json.encode(row0[0]) + ",\"done\":" + done + "}"
     return ok_envelope(todo, 1)
 }
 
-/// 清已完成（语义沿 v0.5：恒清 done=1，参数保留签名兼容）。
+/// 清已完成（语义沿 v0.5：恒清 status='done' 的行动项，参数保留签名兼容）。
 pub fn repo_remove_completed() str {
     var oerr str = open_repository()
     if oerr != "" {
@@ -563,13 +1311,13 @@ pub fn repo_remove_completed() str {
         db.exec("ROLLBACK")
         return err_envelope("fault_injected")
     }
-    var cnt_rows List<List<str>> = db.query("SELECT COUNT(*) FROM todos WHERE done=1")
+    var cnt_rows List<List<str>> = db.query("SELECT COUNT(*) FROM work_items WHERE kind='action' AND status='done'")
     var cnt int = 0
     if cnt_rows.len() > 0 {
         var c = cnt_rows[0]
         cnt = parse_int(c[0])
     }
-    var del int = db.exec("DELETE FROM todos WHERE done=1")
+    var del int = db.exec("DELETE FROM work_items WHERE kind='action' AND status='done'")
     if del < 0 {
         db.exec("ROLLBACK")
         return err_envelope("storage_unwritable")
@@ -594,22 +1342,36 @@ pub fn repo_remove_completed() str {
 // 诊断
 // ═══════════════════════════════════════════════════════════
 
-/// 存储诊断：目录、版本、计数、分配器、备份在位情况。
+/// 存储诊断：目录、版本、计数、分配器、备份与 v1 快照在位情况。
 pub fn repo_status() str {
     var dir str = data_dir()
     var oerr str = ensure_schema()
     var sv str = ""
     var cnt int = 0
+    var items int = 0
+    var links int = 0
     var nid int = 0
+    var today str = ""
     if oerr == "" {
         var db SqliteDb = sqlite.open(db_path())
         sv = meta_get_on(db, "schema_v")
-        var cnt_rows List<List<str>> = db.query("SELECT COUNT(*) FROM todos")
+        var cnt_rows List<List<str>> = db.query("SELECT COUNT(*) FROM work_items WHERE kind='action'")
         if cnt_rows.len() > 0 {
             var c = cnt_rows[0]
             cnt = parse_int(c[0])
         }
+        var it_rows List<List<str>> = db.query("SELECT COUNT(*) FROM work_items")
+        if it_rows.len() > 0 {
+            var ir = it_rows[0]
+            items = parse_int(ir[0])
+        }
+        var ln_rows List<List<str>> = db.query("SELECT COUNT(*) FROM item_links")
+        if ln_rows.len() > 0 {
+            var lr = ln_rows[0]
+            links = parse_int(lr[0])
+        }
         nid = next_id_on(db)
+        today = today_on(db)
     }
     var s str = "{\"ok\":"
     if oerr == "" {
@@ -623,8 +1385,12 @@ pub fn repo_status() str {
     s = s + ",\"db_path\":" + json.encode(db_path())
     s = s + ",\"schema_v\":" + json.encode(sv)
     s = s + ",\"count\":" + json.encode(cnt)
+    s = s + ",\"items\":" + json.encode(items)
+    s = s + ",\"links\":" + json.encode(links)
     s = s + ",\"next_id\":" + json.encode(nid)
+    s = s + ",\"today\":" + json.encode(today)
     s = s + ",\"backup_exists\":" + json.encode(fs.exists(bak_path()))
+    s = s + ",\"v1_snapshot_exists\":" + json.encode(fs.exists(v1_snapshot_path()))
     s = s + ",\"fault\":" + json.encode(fault())
     s = s + "}"
     return s

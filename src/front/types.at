@@ -1,5 +1,8 @@
 // front/types.at — Frontend type definitions (mirror of back/api.at)
 // Duplicated to avoid circular import issues (same pattern as 015-notes).
+//
+// TODO-004：工作项视图模型。status 即看板列（todo/doing/review/done）；
+// 派生数据由 store 物化（.at 视图不能调函数——Plan 402），视图只读字段。
 
 type Todo {
     id int
@@ -21,4 +24,54 @@ type MutationResult {
     err_detail str
     todo Todo
     count int
+}
+
+type WorkItem {
+    id int
+    kind str
+    title str
+    status str
+    parent_id int
+    due_date str
+    sort_order int
+    source_ref str
+    notes str
+    rev int
+}
+
+type ItemsResult {
+    ok bool
+    err_code str
+    err_detail str
+    items []WorkItem
+    today str
+    next_id int
+}
+
+type ItemResult {
+    ok bool
+    err_code str
+    err_detail str
+    item WorkItem
+}
+
+type ItemLink {
+    id int
+    from_id int
+    to_id int
+    kind str
+}
+
+type LinksResult {
+    ok bool
+    err_code str
+    err_detail str
+    links []ItemLink
+}
+
+type LinkResult {
+    ok bool
+    err_code str
+    err_detail str
+    link ItemLink
 }

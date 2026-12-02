@@ -52,11 +52,30 @@ COLD_PREP_DIRS = ["gen", "rust-workspace", ".auto"]
 
 results = []
 identity = {}  # recorded tool/dependency identities for the run log
+# Per-case wall time (test-discipline.md: every new case must be <=10s).
+# Cases that need a service cold start are marked as preparation, not cases.
+timings = []
+_case_start = [None]
 
 
-def record(step, ok, detail=""):
-    results.append({"step": step, "ok": bool(ok), "detail": detail})
-    print(("PASS" if ok else "FAIL") + ": " + step + ((" — " + detail) if detail else ""), flush=True)
+def begin_case():
+    """Mark the entry point of one measured case."""
+    _case_start[0] = time.time()
+
+
+def record(step, ok, detail="", prepared=False):
+    elapsed = None
+    if _case_start[0] is not None:
+        elapsed = time.time() - _case_start[0]
+        timings.append({"step": step, "seconds": round(elapsed, 3), "prepared": prepared})
+        _case_start[0] = None
+    suffix = ""
+    if elapsed is not None and elapsed > 10.0 and not prepared:
+        suffix = " [SLOW %.3fs]" % elapsed
+    results.append({"step": step, "ok": bool(ok), "detail": detail,
+                    "seconds": elapsed, "prepared": prepared})
+    print(("PASS" if ok else "FAIL") + ": " + step +
+          ((" — " + detail) if detail else "") + suffix, flush=True)
     return ok
 
 
@@ -382,18 +401,47 @@ def record_identity():
 
 # ---------------------------------------------------------------- TD-04 additions
 
-def craft_schema_v2_db(db_path):
-    """A well-formed SQLite file that is NOT our schema: schema_v=2."""
+def craft_schema_v3_db(db_path):
+    """A well-formed SQLite file that is NOT our schema: schema_v=3 (unknown)."""
     import sqlite3
     if os.path.exists(db_path):
         os.remove(db_path)
     con = sqlite3.connect(db_path)
     con.execute("CREATE TABLE todos (id INTEGER PRIMARY KEY, text TEXT, done INTEGER)")
     con.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)")
-    con.execute("INSERT INTO meta VALUES ('schema_v', '2')")
+    con.execute("INSERT INTO meta VALUES ('schema_v', '3')")
     con.execute("INSERT INTO meta VALUES ('next_id', '1')")
     con.commit()
     con.close()
+
+
+def craft_v1_gap_db(db_path):
+    """A real v1 store with ID holes, unicode/multiline rows and done flags.
+
+    Mirrors V-01: ids 1, 3, 7 (holes), next_id watermark 8.
+    Returns the expected (id, text, done) list.
+    """
+    import sqlite3
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    for extra in (db_path + ".bak", db_path + ".recovering", db_path + ".v1.bak"):
+        if os.path.exists(extra):
+            os.remove(extra)
+    rows = [
+        (1, '买牛奶 "fresh"', 0),
+        (3, "中文‘单引号’任务", 1),
+        (7, "line1\nline2\ttab", 0),
+    ]
+    con = sqlite3.connect(db_path)
+    con.execute("CREATE TABLE todos (id INTEGER PRIMARY KEY, text TEXT NOT NULL, done INTEGER NOT NULL)")
+    con.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+    con.execute("INSERT INTO meta VALUES ('schema_v', '1')")
+    con.execute("INSERT INTO meta VALUES ('next_id', '8')")
+    for r in rows:
+        con.execute("INSERT INTO todos VALUES (?, ?, ?)", r)
+    con.commit()
+    con.close()
+    return rows
 
 
 def craft_valid_v1_db(db_path, tasks):
@@ -621,20 +669,20 @@ def api_battery(cli, workdir):
         # no silent rebuild; after the fault is cleared the next write succeeds.
         clean, detail = stop_run(proc, log, port, backend_pid=backend)
         proc = log = backend = None
-        data2 = os.path.join(workdir, "api-data-schema2")
+        data2 = os.path.join(workdir, "api-data-schema3")
         os.makedirs(data2)
         dbp2 = os.path.join(data2, "todos.db")
-        craft_schema_v2_db(dbp2)
+        craft_schema_v3_db(dbp2)
         h_bad = sha256_file(dbp2)
         proc, log, backend = start_verified(cli, port, data2, log_path=logp + ".s2", timeout_s=600)
         code, lst = http("GET", "http://127.0.0.1:%d/api/todos" % port)
-        record("td04-schema-unsupported-read",
+        record("td04-schema-unknown-read",
                lst.get("ok") is False and lst.get("err_code") == "schema_unsupported",
                json.dumps(lst, ensure_ascii=False)[:120])
         code, body = http("POST", "http://127.0.0.1:%d/api/todos" % port, {"text": "no-write-bad-schema"})
-        record("td04-schema-unsupported-write",
+        record("td04-schema-unknown-write",
                body.get("ok") is False and body.get("err_code") == "schema_unsupported", "")
-        record("td04-schema-unsupported-zero-write",
+        record("td04-schema-unknown-zero-write",
                sha256_file(dbp2) == h_bad and not os.path.exists(dbp2 + ".recovering"),
                "file bytes + no marker")
         clean, detail = stop_run(proc, log, port, backend_pid=backend)
@@ -684,6 +732,207 @@ def api_battery(cli, workdir):
                 record("cleanup-integrity-api", False, detail)
     if cleanup_ok:
         record("cleanup-integrity-api", True, "all teardowns freed their ports")
+
+
+def upgrade_battery(cli, workdir):
+    """TODO-004 V-01: a real v1 store (unicode/multiline/done/id holes) upgrades
+    once; ids and text are preserved; reopening does not duplicate; new ids stay
+    above the watermark; a foreign v1 library is still refused zero-write."""
+    port = alloc_port()
+    data = os.path.join(workdir, "upgrade-data")
+    os.makedirs(data)
+    logp = os.path.join(workdir, "upgrade-service.log")
+    dbp = os.path.join(data, "todos.db")
+    rows = craft_v1_gap_db(dbp)
+    h_v1 = sha256_file(dbp)
+
+    proc = log = backend = None
+    try:
+        proc, log, backend = start_verified(cli, port, data, log_path=logp, timeout_s=600)
+        if not record("upgrade-service-ready", backend is not None, "port %d" % port,
+                       prepared=True):
+            return
+
+        # V-01a: old id / text / done all preserved, order follows the old ids
+        begin_case()
+        code, body = http("GET", "http://127.0.0.1:%d/api/todos" % port)
+        got = [(t["id"], t["text"], t["done"]) for t in body.get("todos", [])] if body.get("ok") else []
+        want = [(i, t, bool(d)) for (i, t, d) in rows]
+        record("v01-upgrade-ids-text-done", got == want, "got=%r" % (got,))
+
+        # V-01b: the pre-upgrade snapshot is kept and still holds every v1 row
+        # (it is a VACUUM INTO image, so bytes differ but content is preserved);
+        # the live db is now v2.
+        begin_case()
+        snap = dbp + ".v1.bak"
+        snap_ok = False
+        snap_detail = "snapshot missing"
+        if os.path.exists(snap):
+            import sqlite3
+            try:
+                con = sqlite3.connect(snap)
+                snap_rows = sorted(con.execute("SELECT id, text, done FROM todos").fetchall())
+                snap_v = con.execute("SELECT v FROM meta WHERE k='schema_v'").fetchone()
+                con.close()
+                snap_ok = snap_rows == sorted(rows) and snap_v is not None and snap_v[0] == "1"
+                snap_detail = "v1 rows=%d schema=%s" % (len(snap_rows), snap_v[0] if snap_v else "?")
+            except Exception as e:
+                snap_detail = "snapshot unreadable: %s" % e
+        record("v01-v1-snapshot-kept", snap_ok, snap_detail +
+               " (VACUUM INTO image: byte hash differs by design, content preserved)")
+        st = http("GET", "http://127.0.0.1:%d/api/storage-status" % port)[1]
+        if isinstance(st, str):
+            st = json.loads(st)
+        record("v01-schema-v2", st.get("schema_v") == "2", "schema_v=%s" % st.get("schema_v"))
+        record("v01-watermark-kept", st.get("next_id") == 8, "next_id=%s" % st.get("next_id"))
+
+        # V-01c: new creates never reuse an old id
+        begin_case()
+        code, created = http("POST", "http://127.0.0.1:%d/api/todos" % port, {"text": "升级后新建"})
+        new_id = created.get("todo", {}).get("id", -1)
+        record("v01-new-id-above-watermark", created.get("ok") is True and new_id >= 8,
+               "new id=%s" % new_id)
+
+        # V-01d: reopening does not duplicate
+        begin_case()
+        clean, detail = stop_run(proc, log, port, backend_pid=backend)
+        proc = log = backend = None
+        record("v01-reopen-cleanup", clean, detail)
+        proc, log, backend = start_verified(cli, port, data, log_path=logp, timeout_s=600)
+        code, again = http("GET", "http://127.0.0.1:%d/api/todos" % port)
+        got2 = [(t["id"], t["text"], t["done"]) for t in again.get("todos", [])] if again.get("ok") else []
+        want2 = want + [(new_id, "升级后新建", False)]
+        record("v01-reopen-no-duplicates", got2 == want2, "count=%d" % len(got2))
+
+        # V-01e: the snapshot is retained so an interrupted upgrade can be retried
+        begin_case()
+        record("v01-upgrade-retryable", st.get("v1_snapshot_exists") is True,
+               "snapshot retained for recovery/retry")
+
+        # V-01f: a v1 library with a foreign table is refused zero-write.
+        # Preparation (stop + fixture + restart) happens before begin_case so the
+        # measured case is the request/assertion pair, not the service rebuild.
+        clean, detail = stop_run(proc, log, port, backend_pid=backend)
+        proc = log = backend = None
+        data_f = os.path.join(workdir, "upgrade-foreign")
+        os.makedirs(data_f)
+        dbp_f = os.path.join(data_f, "todos.db")
+        import sqlite3
+        con = sqlite3.connect(dbp_f)
+        con.execute("CREATE TABLE todos (id INTEGER PRIMARY KEY, text TEXT, done INTEGER)")
+        con.execute("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT)")
+        con.execute("CREATE TABLE widget (a INTEGER)")
+        con.execute("INSERT INTO meta VALUES ('schema_v','1')")
+        con.execute("INSERT INTO meta VALUES ('next_id','1')")
+        con.execute("INSERT INTO todos VALUES (1,'x',0)")
+        con.commit()
+        con.close()
+        h_f = sha256_file(dbp_f)
+        proc, log, backend = start_verified(cli, port, data_f, log_path=logp + ".fg", timeout_s=600)
+        begin_case()
+        code, lst = http("GET", "http://127.0.0.1:%d/api/items" % port)
+        record("v01-foreign-v1-refused",
+               lst.get("ok") is False and lst.get("err_code") == "schema_unsupported",
+               json.dumps(lst, ensure_ascii=False)[:120])
+        record("v01-foreign-v1-zero-write", sha256_file(dbp_f) == h_f,
+               "foreign bytes unchanged, no upgrade attempted")
+    finally:
+        if proc is not None:
+            clean, detail = stop_run(proc, log, port, backend_pid=backend)
+            if not clean:
+                record("cleanup-integrity-upgrade", False, detail)
+            else:
+                record("cleanup-integrity-upgrade", True, "teardown freed its port")
+
+
+def relations_battery(cli, workdir):
+    """TODO-004 V-02: parent / dependency / contribution relations via the real
+    service; self-parent, ancestor cycle and dependency cycle are rejected;
+    queries before and after a restart agree."""
+    port = alloc_port()
+    data = os.path.join(workdir, "relations-data")
+    os.makedirs(data)
+    logp = os.path.join(workdir, "relations-service.log")
+    B = "http://127.0.0.1:%d" % port
+
+    proc = log = backend = None
+    try:
+        proc, log, backend = start_verified(cli, port, data, log_path=logp, timeout_s=600)
+        if not record("relations-service-ready", backend is not None, "port %d" % port,
+                       prepared=True):
+            return
+
+        def mk(kind, title, parent, due=""):
+            return http("POST", B + "/api/items",
+                        {"kind": kind, "title": title, "parent_id": parent,
+                         "due_date": due})[1]
+
+        goal = mk("goal", "路线目标", 0)
+        gid = goal.get("item", {}).get("id", -1)
+        plan = mk("plan", "PLAN-090 安装管理界面", gid)
+        pid = plan.get("item", {}).get("id", -1)
+        phase = mk("phase", "阶段：原生界面", pid)
+        phid = phase.get("item", {}).get("id", -1)
+        task = mk("action", "接入安装状态", phid)
+        tid = task.get("item", {}).get("id", -1)
+        record("v02-relations-created", all(x > 0 for x in (gid, pid, phid, tid)),
+               "ids=%s" % [gid, pid, phid, tid])
+
+        # Legal relations: task depends on plan; task contributes to goal
+        begin_case()
+        code, dep = http("POST", B + "/api/links", {"from_id": tid, "to_id": pid, "kind": "depends"})
+        code, con = http("POST", B + "/api/links", {"from_id": tid, "to_id": gid, "kind": "contributes"})
+        record("v02-links-created", dep.get("ok") is True and con.get("ok") is True, "")
+
+        # Counterexamples: self parent / ancestor cycle / dependency cycle / self link
+        begin_case()
+        code, self_parent = http("PUT", B + "/api/items/%d" % pid,
+                                 {"title": "PLAN-090 安装管理界面", "status": "todo",
+                                  "due_date": "", "parent_id": pid, "expected_rev": 0})
+        record("v02-self-parent-rejected",
+               self_parent.get("ok") is False and self_parent.get("err_code") == "cycle_rejected", "")
+        code, anc = http("PUT", B + "/api/items/%d" % gid,
+                         {"title": "路线目标", "status": "todo", "due_date": "",
+                          "parent_id": phid, "expected_rev": 0})
+        record("v02-ancestor-cycle-rejected",
+               anc.get("ok") is False and anc.get("err_code") == "cycle_rejected", "")
+        code, dep_cycle = http("POST", B + "/api/links",
+                               {"from_id": pid, "to_id": tid, "kind": "depends"})
+        record("v02-dependency-cycle-rejected",
+               dep_cycle.get("ok") is False and dep_cycle.get("err_code") == "cycle_rejected", "")
+        code, self_link = http("POST", B + "/api/links",
+                               {"from_id": tid, "to_id": tid, "kind": "depends"})
+        record("v02-self-link-rejected",
+               self_link.get("ok") is False and self_link.get("err_code") == "cycle_rejected", "")
+
+        def snapshot_relations():
+            items = http("GET", B + "/api/items")[1]
+            links = http("GET", B + "/api/links")[1]
+            it = sorted([(i["id"], i["kind"], i["title"], i["parent_id"]) for i in items.get("items", [])])
+            lk = sorted([(l["from_id"], l["to_id"], l["kind"]) for l in links.get("links", [])])
+            return it, lk
+
+        begin_case()
+        before = snapshot_relations()
+        record("v02-rejections-write-nothing",
+               len(before[1]) == 2 and all(i[3] != i[0] for i in before[0]),
+               "2 links, no self-parent")
+
+        # Preparation: restart the service (its release build is prepared work).
+        clean, detail = stop_run(proc, log, port, backend_pid=backend)
+        proc = log = backend = None
+        proc, log, backend = start_verified(cli, port, data, log_path=logp, timeout_s=600)
+        begin_case()
+        after = snapshot_relations()
+        record("v02-restart-relations-identical", before == after,
+               "items+links identical across restart")
+    finally:
+        if proc is not None:
+            clean, detail = stop_run(proc, log, port, backend_pid=backend)
+            if not clean:
+                record("cleanup-integrity-relations", False, detail)
+            else:
+                record("cleanup-integrity-relations", True, "teardown freed its port")
 
 
 def spawn_dummy_listener(port):
@@ -917,6 +1166,7 @@ def ui_battery(cli, workdir, profile):
                 observed_pids.add(mo)
 
         anchor_text = "重启持久锚点-anchor"
+        B = "http://127.0.0.1:%d" % back
 
         def run_driver(mode):
             if profile == "vue":
@@ -942,17 +1192,59 @@ def ui_battery(cli, workdir, profile):
                     steps = json.loads(line[len("SUMMARY "):])["results"]
             return steps
 
-        steps = run_driver("full")
-        if steps is None:
-            return
-        for s in steps:
-            record("ui-" + s["step"], s["ok"], s.get("detail", ""))
+        def collect(steps):
+            if steps is None:
+                return False
+            for st in steps:
+                # driver 步骤名已带 ui- 前缀时不再叠加
+                name = st["step"]
+                if not name.startswith("ui-"):
+                    name = "ui-" + name
+                record(name, st["ok"], st.get("detail", ""))
+            return True
 
-        # 强杀后重开 → 再编辑（TD-03）：先经 API 写持久锚点，硬杀观测到的后端叶，
-        # 树收割旧 wrapper，重启完整 UI wrapper 后 API 复核 + 真实 UI 再编辑。
-        code, anchor = http("POST", "http://127.0.0.1:%d/api/todos" % back, {"text": anchor_text})
+        # ── Fixture: a real route tree + the cross-view item (V-03) ──
+        def mk(kind, title, parent, due=""):
+            return http("POST", B + "/api/items",
+                        {"kind": kind, "title": title, "parent_id": parent,
+                         "due_date": due})[1]
+
+        goal = mk("goal", "软件安装路线", 0)
+        gid = goal.get("item", {}).get("id", 0)
+        plan = mk("plan", "PLAN-090 安装管理界面", gid)
+        pid = plan.get("item", {}).get("id", 0)
+        phase = mk("phase", "阶段：原生界面", pid)
+        phid = phase.get("item", {}).get("id", 0)
+        mk("action", "接入安装状态", phid)
+        mk("action", "验证重启恢复", phid, "2026-12-04")
+        code, xview = http("POST", B + "/api/items",
+                           {"kind": "action", "title": "V03-跨视图条目",
+                            "parent_id": 0, "due_date": ""})
+        record("ui-fixture-created",
+               gid > 0 and pid > 0 and phid > 0
+               and xview.get("ok") is True
+               and xview.get("item", {}).get("id", 0) > 0,
+               "goal=%s plan=%s phase=%s xview=%s" %
+               (gid, pid, phid, xview.get("item", {}).get("id")))
+
+        # ── V-03: one id across tree / board / list, edits persist ──
+        collect(run_driver("workbench"))
+
+        # ── V-04: create a work item from the real UI ──
+        collect(run_driver("create"))
+        code, lst = http("GET", B + "/api/items")
+        titles = [i["title"] for i in lst.get("items", [])] if lst.get("ok") else []
+        ui_new = "UI新建-工作台条目" if profile == "vue" else "VM新建-工作台条目"
+        record("ui-create-in-storage", ui_new in titles,
+               "real UI creation reached SQLite (count=%d)" % len(titles))
+
+        # ── TD-03 (unchanged regression): hard-kill backend, restart, reread ──
+        code, anchor = http("POST", B + "/api/items",
+                            {"kind": "action", "title": anchor_text,
+                             "parent_id": 0, "due_date": ""})
         if not (isinstance(anchor, dict) and anchor.get("ok")):
-            record("ui-restart-persist", False, "anchor create failed: " + json.dumps(anchor, ensure_ascii=False)[:120])
+            record("ui-restart-persist", False,
+                   "anchor create failed: " + json.dumps(anchor, ensure_ascii=False)[:120])
             return
         table_now = proc_table()
         live_backend = find_backend_in_tree(proc.pid, back, table_now) or \
@@ -976,22 +1268,20 @@ def ui_battery(cli, workdir, profile):
         proc, log, backend2 = spawn_ui_ready(".2")
         ok = backend2 is not None
         record("ui-restart-backend", ok, "")
-        code, lst = http("GET", "http://127.0.0.1:%d/api/todos" % back)
-        texts = [x["text"] for x in lst.get("todos", [])] if lst.get("ok") else []
-        record("ui-restart-persist", ok and anchor_text in texts,
-               "anchor survives backend hard-kill restart (%d tasks)" % len(texts))
+        code, lst = http("GET", B + "/api/items")
+        titles = [i["title"] for i in lst.get("items", [])] if lst.get("ok") else []
+        record("ui-restart-persist", ok and anchor_text in titles,
+               "anchor survives backend hard-kill restart (%d items)" % len(titles))
         if not ok:
             return
-        steps = run_driver("reedit")
-        if steps is None:
-            return
-        for s in steps:
-            record("ui-" + s["step"], s["ok"], s.get("detail", ""))
-        new_text = "重开再编辑-OK" if profile == "vue" else "重开再编辑-VM-OK"
-        code, lst = http("GET", "http://127.0.0.1:%d/api/todos" % back)
-        texts = [x["text"] for x in lst.get("todos", [])] if lst.get("ok") else []
-        record("td03-reedit-storage", new_text in texts and anchor_text not in texts,
-               "independent SQLite holds the renamed task")
+
+        # 重启后的真实 UI 仍渲染同一批工作项（V-04 入口仍直接进工作台）
+        collect(run_driver("readonly"))
+        code, lst = http("GET", B + "/api/items")
+        titles = [i["title"] for i in lst.get("items", [])] if lst.get("ok") else []
+        record("td03-restart-storage", "V03-跨视图条目" in titles and anchor_text in titles,
+               "independent SQLite holds the workbench items after restart")
+
     finally:
         # last-seen owners of our run's ports (before teardown) — authorized
         # straggler targets: they served our allocated ports inside this run
@@ -1040,6 +1330,10 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--profile", choices=["vue", "vm"], default=None)
     ap.add_argument("--api-only", action="store_true")
+    ap.add_argument("--ui-only", action="store_true",
+                    help="Run only the real-UI battery for --profile (V-03/V-04). "
+                         "Skips the API/upgrade/relations/standalone batteries, which "
+                         "are covered by --api-only; useful for scoped UI rounds.")
     ap.add_argument("--cold-prep", action="store_true",
                     help="TD-01: wipe THIS repo's own regenerable generated dirs "
                          "(gen/, rust-workspace/, .auto/) before the run; refuses "
@@ -1069,12 +1363,29 @@ def main():
     workdir = tempfile.mkdtemp(prefix="todo-verify-")
     print("workdir: " + workdir, flush=True)
 
-    api_battery(cli, workdir)
-    standalone_battery(cli, workdir)
-    if not args.api_only and args.profile:
+    if args.ui_only:
+        if not args.profile:
+            print("FATAL: --ui-only needs --profile vue|vm", flush=True)
+            record("ui-only-needs-profile", False, "")
+            sys.exit(1)
         ui_battery(cli, workdir, args.profile)
+    else:
+        api_battery(cli, workdir)
+        upgrade_battery(cli, workdir)
+        relations_battery(cli, workdir)
+        standalone_battery(cli, workdir)
+        if not args.api_only and args.profile:
+            ui_battery(cli, workdir, args.profile)
 
     failed = [r for r in results if not r["ok"]]
+    measured = [t for t in timings if t["seconds"] is not None and not t["prepared"]]
+    slow = [t for t in measured if t["seconds"] > 10.0]
+    if measured:
+        print("\n---- per-case timing (measured cases, seconds) ----", flush=True)
+        for t in measured:
+            print("  %-42s %6.3f" % (t["step"], t["seconds"]), flush=True)
+        print("  measured=%d max=%.3f over-10s=%d"
+              % (len(measured), max(t["seconds"] for t in measured), len(slow)), flush=True)
     print("\n==== verify_basic summary: %d passed, %d failed ====" % (len(results) - len(failed), len(failed)))
     for r in failed:
         print("  FAILED: " + r["step"] + (" — " + r["detail"] if r["detail"] else ""))

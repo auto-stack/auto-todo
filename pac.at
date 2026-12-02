@@ -1,10 +1,10 @@
 name: "todo"
-version: "1.0.0"
+version: "1.1.0"
 scene: "ui"
 render: "vue"
 icon: "list-checks"
-title: "Todo"
-title_zh: "待办清单"
+title: "AutoTodo"
+title_zh: "AutoTodo 工作台"
 api: "rust"
 # PLAN-056 T-02（auto-os/PLAN-056 主合同反链见 README）：官方主题包正式
 # 接入——`vendor/themes` 为 UI 管理渠道发布的**固定版本快照**（themes 0.2.0，

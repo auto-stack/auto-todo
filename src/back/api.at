@@ -1,16 +1,17 @@
-// back/api.at — Todo API Interface
-// CRUD endpoints for the TodoMVC app.
+// back/api.at — AutoTodo API Interface
+// 工作项（work items）原生接口 + 旧 /api/todos 兼容面。
 // In rust merged mode these are in-process direct calls (not HTTP).
 //
-// TODO-001：结果契约结构化（AC-03）——缺失 ID、空白输入、写失败、损坏库
-// 一律 ok=false + err_code 可区分呈现，绝不假报成功；正常路径保持原端点
-// 路径与方法不变。
+// TODO-001/002/003 的结果契约继续有效：缺失 ID、空白输入、写失败、损坏库
+// 一律 ok=false + err_code 可区分呈现，绝不假报成功；旧端点路径与方法不变。
+// TODO-004 起：同一份 SQLite 存储承载工作项（kind/状态/父项/日期/关系），
+// /api/todos 只是 kind='action' 的兼容视图。
 
 // ═══════════════════════════════════════════════════════════
 // Types (shared between frontend and backend)
 // ═══════════════════════════════════════════════════════════
 
-/// Todo data model
+/// Todo data model（兼容面）
 pub type Todo = {
     id: int
     text: str
@@ -18,7 +19,7 @@ pub type Todo = {
 }
 
 /// 读取结果：ok=false 时 todos 为空，err_code 可区分
-/// （storage_unwritable | corrupt | schema_unsupported | second_writer）。
+/// （storage_unwritable | corrupt | schema_unsupported | upgrade_failed | second_writer）。
 pub type LoadResult = {
     ok: bool
     err_code: str
@@ -27,7 +28,7 @@ pub type LoadResult = {
 
 /// 变更结果：成功带受影响任务（count 为批量数）；失败时 todo.id = -1。
 /// err_code: "" | blank_input | not_found | storage_unwritable | second_writer |
-///           corrupt | schema_unsupported | fault_injected
+///           corrupt | schema_unsupported | upgrade_failed | fault_injected
 pub type MutationResult = {
     ok: bool
     err_code: str
@@ -36,8 +37,63 @@ pub type MutationResult = {
     count: int
 }
 
+/// 稳定工作项。kind ∈ goal|roadmap|milestone|plan|phase|action；
+/// status ∈ todo|doing|review|done；parent_id=0 表示无父项（收件箱）。
+pub type WorkItem = {
+    id: int
+    kind: str
+    title: str
+    status: str
+    parent_id: int
+    due_date: str
+    sort_order: int
+    source_ref: str
+    notes: str
+    rev: int
+}
+
+/// 工作项全量读取：today 由服务端给出（前端不持时钟），next_id 供诊断。
+pub type ItemsResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    items: []WorkItem
+    today: str
+    next_id: int
+}
+
+/// 单项变更结果。
+pub type ItemResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    item: WorkItem
+}
+
+/// 关系：depends（前后约束，拒环）| contributes（横向贡献，可多处引用）。
+pub type ItemLink = {
+    id: int
+    from_id: int
+    to_id: int
+    kind: str
+}
+
+pub type LinksResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    links: []ItemLink
+}
+
+pub type LinkResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    link: ItemLink
+}
+
 // ═══════════════════════════════════════════════════════════
-// API Endpoints
+// Compatibility endpoints (/api/todos)
 // ═══════════════════════════════════════════════════════════
 
 use db
@@ -82,6 +138,66 @@ pub fn remove_completed(done bool) MutationResult {
 #[api(method = "GET", path = "/api/storage-status")]
 pub fn storage_status() str {
     return db.storage_status()
+}
+
+// ═══════════════════════════════════════════════════════════
+// Work item endpoints (/api/items, /api/links)
+// ═══════════════════════════════════════════════════════════
+
+/// List all work items + server-side today + next id
+/// GET /api/items
+#[api(method = "GET", path = "/api/items")]
+pub fn list_items() ItemsResult {
+    return db.load_items()
+}
+
+/// Create a work item (kind/title/parent/due date)
+/// POST /api/items
+#[api(method = "POST", path = "/api/items")]
+pub fn create_item(kind str, title str, parent_id int, due_date str) ItemResult {
+    return db.create_item(kind, title, parent_id, due_date)
+}
+
+/// Update a work item's editable fields (optimistic rev when expected_rev > 0)
+/// PUT /api/items/:id
+#[api(method = "PUT", path = "/api/items/:id")]
+pub fn update_item(id int, title str, status str, due_date str, parent_id int, expected_rev int) ItemResult {
+    return db.update_item(id, title, status, due_date, parent_id, expected_rev)
+}
+
+/// Move / reorder a work item on the board (target column + visible position)
+/// PUT /api/items/:id/move
+#[api(method = "PUT", path = "/api/items/:id/move")]
+pub fn move_item(id int, status str, order int) ItemResult {
+    return db.move_item(id, status, order)
+}
+
+/// Delete a work item (children re-attach to its parent, links removed)
+/// DELETE /api/items/:id
+#[api(method = "DELETE", path = "/api/items/:id")]
+pub fn delete_item(id int) MutationResult {
+    return db.delete_item(id)
+}
+
+/// List all relations
+/// GET /api/links
+#[api(method = "GET", path = "/api/links")]
+pub fn list_links() LinksResult {
+    return db.load_links()
+}
+
+/// Create a relation (depends rejects native cycles; contributes allows many)
+/// POST /api/links
+#[api(method = "POST", path = "/api/links")]
+pub fn create_link(from_id int, to_id int, kind str) LinkResult {
+    return db.create_link(from_id, to_id, kind)
+}
+
+/// Delete a relation
+/// DELETE /api/links/:id
+#[api(method = "DELETE", path = "/api/links/:id")]
+pub fn delete_link(id int) MutationResult {
+    return db.delete_link(id)
 }
 
 // ═══════════════════════════════════════════════════════════

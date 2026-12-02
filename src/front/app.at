@@ -1,23 +1,48 @@
-// front/app.at — TodoMVC App (multi-component + backend).
+// front/app.at — AutoTodo 工作台（TODO-004 T-02）。
 //
-// Layout: title + input + TodoList child component.
-// App holds the store + input state; TodoList renders items + filters.
+// 布局：左侧范围导航（全部 / 收件箱 / 今天）+ 主区（视图切换 路线树/看板/清单
+// + 内容）+ 右侧详情面板。三条视图共享同一 store、范围与选中项；切视图不重取
+// 数据、不丢选中（V-03）。
+//
+// 框架约束（Plan 402 / PLAN-616 §4.2 实证）：
+//   * 视图内不调函数——派生行在 store 内物化为 tree_rows/board_rows/list_rows。
+//   * 事件实参只用 model 引用 / 循环变量 / 字面量（不接受下标表达式）。
+//   * 文本一律 `text <field>` 点路径；f-string 只做展示拼接。
+//   * 不用 select/dropdown（VM 端 overlay 未支持）——范围与视图用胶囊按钮组。
 
-use todo_store: TodoStore
-use todo_list: TodoList
-// PLAN-056 T-02：官方主题包主题名导入（031 合同消费面——`dep themes` 声明
-// 使包可解析，本 use 把包内 pub 主题收进收集链；无此行 themes 树不注册，
-// design.theme/follow 宿主候选都会在 C-11 未注册拒绝）。
+use workbench_store: WorkbenchStore
+// PLAN-056 T-02：官方主题包主题名导入（031 合同消费面）。
 use themes.themes: Auto
 
-// PLAN-637 Phase B token 化映射（2026-09-17，B1）：页面底 bg-gray-100→bg-background；
-// 标题 text-red-400→text-primary（TodoMVC 传承红按设计退休，角色=品牌强调）；卡面
-// bg-white→bg-card；输入行 border-gray-200→border-border；页脚提示 text-gray-400→
-// text-muted-foreground。todo_list.at 侧映射见其文件头注。
+// PLAN-637 Phase B token 化映射：底 bg-background；卡面 bg-card；边 border-border；
+// 强调 primary；弱化 text-muted-foreground；危险 hover:text-destructive。
+style nav_item = "w-full h-9 w-auto border-0 bg-transparent items-center gap-2 px-3 rounded-md text-sm text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+style nav_item_on = "w-full h-9 w-auto border-0 items-center gap-2 px-3 rounded-md text-sm bg-primary/10 text-primary font-medium"
+style seg = "h-8 w-auto border-0 bg-transparent px-4 items-center justify-center rounded-none text-sm text-muted-foreground hover:text-foreground transition-colors"
+style seg_on = "h-8 w-auto border-0 px-4 items-center justify-center rounded-md text-sm bg-primary text-primary-foreground font-medium"
+style primary_btn = "h-8 w-auto border-0 px-3.5 items-center justify-center rounded-md text-sm bg-primary text-primary-foreground hover:bg-primary/90"
+style ghost_btn = "h-7 w-auto border-0 bg-transparent px-2 items-center justify-center rounded text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+style danger_btn = "h-7 w-auto px-2 items-center justify-center rounded text-xs text-destructive hover:bg-destructive/10"
+style col_shell = "flex-1 min-w-0 bg-muted/40 border border-border/60 rounded-xl p-3 gap-2 flex flex-col board-col"
+style card_base = "w-full items-center gap-2 bg-card border border-border rounded-lg px-3 py-2 hover:border-primary/40 transition-colors board-card"
+style card_title = "text-sm font-medium text-foreground flex-1"
+style field_input = "w-full h-9 rounded-md border border-border bg-background px-2.5 text-sm text-foreground outline-none focus:ring-1 focus:ring-primary"
+style tree_row = "w-full items-center gap-2 px-2 py-1.5 rounded-md hover:bg-accent/60 transition-colors"
+style tree_row_on = "w-full items-center gap-2 px-2 py-1.5 rounded-md bg-primary/10"
+style list_row = "w-full items-center gap-3 px-3 py-2.5 border-b border-border hover:bg-accent/40 transition-colors"
+style chip = "h-7 w-auto border-0 px-2.5 items-center justify-center rounded-full text-xs bg-muted text-muted-foreground hover:bg-accent"
+style chip_on = "h-7 w-auto border-0 px-2.5 items-center justify-center rounded-full text-xs bg-primary/10 text-primary font-medium"
 
 widget App {
     msg {
-        Init, AddTodo, ToggleAll, StoreInput(str)
+        Init,
+        SetView(str), SetScope(str),
+        ToggleExpand(int), SelectItem(int),
+        OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), CreateNew,
+        OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), CommitEdit,
+        AskDelete, CancelDelete, DeleteSelected,
+        MoveItem(int, str), ShiftItem(int, int),
+        DismissErr,
     }
 
     model {
@@ -25,65 +50,658 @@ widget App {
     }
 
     // PLAN-056 T-02：主题设计默认（独立默认腿）。theme="Auto" 经 pac
-    // `dep themes`（vendor/themes 固定快照）注册的官方树解析。本产品原为
-    // 纯浅色 TodoMVC（无 dark_mode 状态位、无明暗切换），独立默认腿取静态
-    // light 保现默认语义；桌面内宿主策略完整快照（family+mode）按 031
-    // full-host 语义整体接管（follow——pac theme 键保持缺省）。视图全部为
-    // 语义 token 类（bg-background/bg-card/text-primary 等），族内明暗由
-    // token 切换承接，无需视图级 dark 分支。
+    // `dep themes`（vendor/themes 固定快照）注册的官方树解析；静态 light 保
+    // 独立默认语义，桌面内宿主策略完整快照按 031 full-host 语义整体接管。
     design {
         theme: "Auto"
         mode: "light"
     }
 
     view {
-        col {
-            style: "flex flex-col items-center min-h-screen bg-background pt-16"
+        row {
+            style: "w-full min-h-screen bg-muted/40 text-foreground"
 
-            // Title
-            h1 "todos" {
-                style: "text-6xl font-thin text-center text-primary mb-4"
+            // ── 左：范围导航（设计图 01：品牌 + 收件箱 / 今天 / 工作空间）──
+            col {
+                style: "w-60 shrink-0 bg-card border-r border-border px-3 py-5 gap-1"
+                row {
+                    style: "items-center gap-2.5 px-2 pb-5"
+                    icon (name: "layers", size: 20, style: "text-primary")
+                    text "AutoTodo" { style: "text-lg font-semibold text-foreground" }
+                }
+                button {
+                    onclick: .SetScope("inbox")
+                    style: if .store.scope == "inbox" { nav_item_on } else { nav_item }
+                    icon (name: "inbox", size: 16)
+                    text "收件箱" { style: "text-sm" }
+                }
+                button {
+                    onclick: .SetScope("today")
+                    style: if .store.scope == "today" { nav_item_on } else { nav_item }
+                    icon (name: "calendar", size: 16)
+                    text "今天" { style: "text-sm" }
+                }
+                button {
+                    onclick: .SetScope("all")
+                    style: if .store.scope == "all" { nav_item_on } else { nav_item }
+                    icon (name: "folder", size: 16)
+                    text "全部工作项" { style: "text-sm" }
+                }
+                col {
+                    style: "flex-1"
+                }
+                col {
+                    style: "gap-1 px-2 pt-3 border-t border-border"
+                    text "本地 SQLite" { style: "text-xs text-muted-foreground" }
+                    text f"${.store.n_total} 个工作项" { style: "text-xs text-muted-foreground" }
+                }
             }
 
-            // Main card
+            // ── 右：主区 ───────────────────────────────────────────
             col {
-                style: "bg-card w-full max-w-xl shadow-lg rounded-lg overflow-hidden"
+                style: "flex-1 min-w-0 px-8 py-5 gap-4"
 
-                // Input row — 输入绑定 store.input（T-04）：App 本地副本与
-                // store.AddTodo 读取的不是同一状态，回车创建会因 store 输入
-                // 恒空而静默失效（v0.5 导入缺陷，实测见 Plan §9）。
+                // 标题行：范围名 + 视图切换 + 新建
                 row {
-                    style: "flex items-center border-b border-border"
-                    checkbox {
-                        checked: .store.active_count == 0 && .store.todos.len() > 0
-                        onclick: .ToggleAll
-                        style: "w-10 h-12 ml-2"
+                    style: "shrink-0 items-start justify-between gap-4"
+                    col {
+                        style: "min-w-0 gap-0.5"
+                        text .store.scope_label { style: "text-2xl font-semibold text-foreground truncate" }
+                        if .store.today != "" {
+                            text f"今天 ${.store.today}" { style: "text-xs text-muted-foreground" }
+                        }
                     }
-                    input {
-                        value: .store.input
-                        oninput: .StoreInput
-                        onenter: .AddTodo
-                        placeholder: "What needs to be done?"
-                        style: "flex-1 text-xl px-2 py-3 outline-none"
+                    row {
+                        style: "items-center gap-2 shrink-0"
+                        button "+ 新建" {
+                            onclick: .OpenCreator("action")
+                            style: primary_btn
+                        }
                     }
                 }
 
-                // Todo list (child component)
-                TodoList()
-            }
+                // 视图切换（设计图：路线树 | 看板 | 清单 分栏标签）
+                row {
+                    style: "shrink-0 items-center"
+                    row {
+                        style: "items-center gap-0 bg-card border border-border rounded-lg p-0.5"
+                        button {
+                            onclick: .SetView("tree")
+                            style: if .store.view_mode == "tree" { seg_on } else { seg }
+                            text "路线树" { style: "text-sm" }
+                        }
+                        button {
+                            onclick: .SetView("board")
+                            style: if .store.view_mode == "board" { seg_on } else { seg }
+                            text "看板" { style: "text-sm" }
+                        }
+                        button {
+                            onclick: .SetView("list")
+                            style: if .store.view_mode == "list" { seg_on } else { seg }
+                            text "清单" { style: "text-sm" }
+                        }
+                    }
+                }
 
-            // Footer hint
-            text "Double-click text to edit" {
-                style: "mt-8 text-xs text-muted-foreground"
+                // 错误横幅（加载/变更失败原样呈现，绝不冒充成功）
+                if .store.load_err != "" {
+                    row {
+                        style: "shrink-0 items-center justify-between px-3 py-2 bg-destructive/10 border border-destructive/30 rounded-lg"
+                        text f"加载失败：${.store.load_err}" { style: "text-sm text-destructive" }
+                    }
+                }
+                if .store.action_err != "" {
+                    row {
+                        style: "shrink-0 items-center justify-between px-3 py-2 bg-destructive/10 border border-destructive/30 rounded-lg"
+                        text f"操作失败：${.store.action_err}（内容已保留，可重试）" { style: "text-sm text-destructive" }
+                        button {
+                            onclick: .DismissErr
+                            style: ghost_btn
+                            text "×" { style: "text-xs" }
+                        }
+                    }
+                }
+
+                // 新建行
+                if .store.creator_open {
+                    col {
+                        style: "shrink-0 gap-2 p-3 bg-card border border-border rounded-xl"
+                        row {
+                            style: "items-center gap-1"
+                            button {
+                                onclick: .NewKind("action")
+                                style: if .store.new_kind == "action" { chip_on } else { chip }
+                                text "行动项" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .NewKind("plan")
+                                style: if .store.new_kind == "plan" { chip_on } else { chip }
+                                text "Plan" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .NewKind("phase")
+                                style: if .store.new_kind == "phase" { chip_on } else { chip }
+                                text "Phase" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .NewKind("goal")
+                                style: if .store.new_kind == "goal" { chip_on } else { chip }
+                                text "目标" { style: "text-xs" }
+                            }
+                        }
+                        row {
+                            style: "items-center gap-2"
+                            input {
+                                value: .store.new_title
+                                oninput: .NewTitle
+                                onenter: .CreateNew
+                                placeholder: "输入工作项标题…"
+                                style: field_input
+                            }
+                            input {
+                                value: .store.new_due
+                                oninput: .NewDue
+                                placeholder: "YYYY-MM-DD"
+                                style: "w-32 h-9 rounded-md border border-border bg-background px-2.5 text-sm outline-none"
+                            }
+                            button "创建" {
+                                onclick: .CreateNew
+                                style: primary_btn
+                            }
+                            button "取消" {
+                                onclick: .CancelCreator
+                                style: ghost_btn
+                            }
+                        }
+                    }
+                }
+
+                // 主体：内容卡 + 详情卡
+                row {
+                    style: "flex-1 min-h-0 items-stretch gap-4"
+
+                    // ── 内容卡 ─────────────────────────────────────
+                    col {
+                        style: "flex-1 min-w-0 bg-card border border-border rounded-xl overflow-hidden"
+
+                        // 路线树
+                        if .store.view_mode == "tree" {
+                            col {
+                                style: "flex-1 min-h-0 p-3 gap-0.5 overflow-y-auto"
+                                for tr in .store.tree_rows {
+                                    row {
+                                        key: tr.id
+                                        style: tr.indent_style
+                                        if tr.has_children {
+                                            button {
+                                                onclick: .ToggleExpand(tr.id)
+                                                style: "w-6 h-6 shrink-0 border-0 bg-transparent items-center justify-center rounded text-muted-foreground hover:bg-accent"
+                                                if tr.is_open {
+                                                    icon (name: "chevron-down", size: 14)
+                                                } else {
+                                                    icon (name: "chevron-right", size: 14)
+                                                }
+                                            }
+                                        } else {
+                                            col {
+                                                style: "w-6 shrink-0"
+                                            }
+                                        }
+                                        if tr.kind == "goal" {
+                                            icon (name: "map", size: 16, style: "text-foreground/60 shrink-0")
+                                        } else if tr.kind == "roadmap" {
+                                            icon (name: "layers", size: 16, style: "text-foreground/60 shrink-0")
+                                        } else if tr.kind == "milestone" {
+                                            icon (name: "flag", size: 16, style: "text-foreground/60 shrink-0")
+                                        } else if tr.kind == "plan" {
+                                            icon (name: "file-text", size: 16, style: "text-foreground/60 shrink-0")
+                                        } else if tr.kind == "phase" {
+                                            icon (name: "layers", size: 16, style: "text-foreground/60 shrink-0")
+                                        } else {
+                                            icon (name: "check-square", size: 16, style: "text-foreground/60 shrink-0")
+                                        }
+                                        text tr.label {
+                                            onclick: .SelectItem(tr.id)
+                                            style: "text-sm text-foreground flex-1"
+                                        }
+                                        row {
+                                            style: "items-center gap-2 shrink-0"
+                                            if tr.due_date != "" {
+                                                text tr.due_date { style: "text-xs text-muted-foreground" }
+                                            }
+                                            if tr.child_label != "" {
+                                                text tr.child_label { style: "text-xs text-muted-foreground" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if .store.tree_rows.len() == 0 {
+                                    text "当前范围没有工作项" { style: "text-sm text-muted-foreground py-10 text-center" }
+                                }
+                            }
+                        }
+
+                        // 看板
+                        if .store.view_mode == "board" {
+                            row {
+                                style: "flex-1 min-h-0 p-3 gap-3 items-stretch overflow-x-auto"
+                                col {
+                                    style: col_shell
+                                    row {
+                                        style: "items-center justify-between shrink-0"
+                                        text "待开始" { style: "text-sm font-semibold text-foreground" }
+                                        text f"${.store.n_todo}" { style: "text-xs text-muted-foreground" }
+                                    }
+                                    col {
+                                        style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                        for b in .store.board_rows {
+                                            if b.col == "todo" {
+                                                col {
+                                                    key: b.id
+                                                    style: card_base
+                                                    row {
+                                                        style: "items-center gap-2 w-full"
+                                                        icon (name: "file-text", size: 15, style: "text-foreground/60 shrink-0")
+                                                        text b.title {
+                                                            onclick: .SelectItem(b.id)
+                                                            style: card_title
+                                                        }
+                                                    }
+                                                    text b.meta { style: "text-xs text-muted-foreground" }
+                                                    row {
+                                                        style: "items-center gap-1 pt-1"
+                                                        button {
+                                                            onclick: .ShiftItem(b.id, -1)
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-up", size: 12)
+                                                        }
+                                                        button {
+                                                            onclick: .ShiftItem(b.id, 1)
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-down", size: 12)
+                                                        }
+                                                        button {
+                                                            onclick: .MoveItem(b.id, "doing")
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-right", size: 12)
+                                                            text "移到下一列" { style: "sr-only" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                col {
+                                    style: col_shell
+                                    row {
+                                        style: "items-center justify-between shrink-0"
+                                        text "进行中" { style: "text-sm font-semibold text-foreground" }
+                                        text f"${.store.n_doing}" { style: "text-xs text-muted-foreground" }
+                                    }
+                                    col {
+                                        style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                        for b in .store.board_rows {
+                                            if b.col == "doing" {
+                                                col {
+                                                    key: b.id
+                                                    style: card_base
+                                                    row {
+                                                        style: "items-center gap-2 w-full"
+                                                        icon (name: "file-text", size: 15, style: "text-foreground/60 shrink-0")
+                                                        text b.title {
+                                                            onclick: .SelectItem(b.id)
+                                                            style: card_title
+                                                        }
+                                                    }
+                                                    text b.meta { style: "text-xs text-muted-foreground" }
+                                                    row {
+                                                        style: "items-center gap-1 pt-1"
+                                                        button {
+                                                            onclick: .ShiftItem(b.id, -1)
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-up", size: 12)
+                                                        }
+                                                        button {
+                                                            onclick: .ShiftItem(b.id, 1)
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-down", size: 12)
+                                                        }
+                                                        button {
+                                                            onclick: .MoveItem(b.id, "todo")
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-left", size: 12)
+                                                            text "移到上一列" { style: "sr-only" }
+                                                        }
+                                                        button {
+                                                            onclick: .MoveItem(b.id, "review")
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-right", size: 12)
+                                                            text "移到下一列" { style: "sr-only" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                col {
+                                    style: col_shell
+                                    row {
+                                        style: "items-center justify-between shrink-0"
+                                        text "待复审" { style: "text-sm font-semibold text-foreground" }
+                                        text f"${.store.n_review}" { style: "text-xs text-muted-foreground" }
+                                    }
+                                    col {
+                                        style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                        for b in .store.board_rows {
+                                            if b.col == "review" {
+                                                col {
+                                                    key: b.id
+                                                    style: card_base
+                                                    row {
+                                                        style: "items-center gap-2 w-full"
+                                                        icon (name: "file-text", size: 15, style: "text-foreground/60 shrink-0")
+                                                        text b.title {
+                                                            onclick: .SelectItem(b.id)
+                                                            style: card_title
+                                                        }
+                                                    }
+                                                    text b.meta { style: "text-xs text-muted-foreground" }
+                                                    row {
+                                                        style: "items-center gap-1 pt-1"
+                                                        button {
+                                                            onclick: .ShiftItem(b.id, -1)
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-up", size: 12)
+                                                        }
+                                                        button {
+                                                            onclick: .ShiftItem(b.id, 1)
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-down", size: 12)
+                                                        }
+                                                        button {
+                                                            onclick: .MoveItem(b.id, "doing")
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-left", size: 12)
+                                                            text "移到上一列" { style: "sr-only" }
+                                                        }
+                                                        button {
+                                                            onclick: .MoveItem(b.id, "done")
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-right", size: 12)
+                                                            text "移到下一列" { style: "sr-only" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                col {
+                                    style: col_shell
+                                    row {
+                                        style: "items-center justify-between shrink-0"
+                                        text "已交付" { style: "text-sm font-semibold text-foreground" }
+                                        text f"${.store.n_done}" { style: "text-xs text-muted-foreground" }
+                                    }
+                                    col {
+                                        style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                        for b in .store.board_rows {
+                                            if b.col == "done" {
+                                                col {
+                                                    key: b.id
+                                                    style: card_base
+                                                    row {
+                                                        style: "items-center gap-2 w-full"
+                                                        icon (name: "file-text", size: 15, style: "text-foreground/60 shrink-0")
+                                                        text b.title {
+                                                            onclick: .SelectItem(b.id)
+                                                            style: card_title
+                                                        }
+                                                    }
+                                                    text b.meta { style: "text-xs text-muted-foreground" }
+                                                    row {
+                                                        style: "items-center gap-1 pt-1"
+                                                        button {
+                                                            onclick: .ShiftItem(b.id, -1)
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-up", size: 12)
+                                                        }
+                                                        button {
+                                                            onclick: .ShiftItem(b.id, 1)
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-down", size: 12)
+                                                        }
+                                                        button {
+                                                            onclick: .MoveItem(b.id, "review")
+                                                            style: ghost_btn
+                                                            icon (name: "arrow-left", size: 12)
+                                                            text "移到上一列" { style: "sr-only" }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 清单
+                        if .store.view_mode == "list" {
+                            col {
+                                style: "flex-1 min-h-0 p-3 gap-0 overflow-y-auto"
+                                row {
+                                    style: "items-center gap-2 px-2 py-2 shrink-0"
+                                    text "下一步" { style: "text-sm font-semibold text-foreground" }
+                                    text f"${.store.n_next}" { style: "text-xs text-muted-foreground" }
+                                }
+                                for lr in .store.list_rows {
+                                    if lr.group == "next" {
+                                        row {
+                                            key: lr.id
+                                            style: list_row
+                                            icon (name: "circle", size: 16, style: "text-foreground/60 shrink-0")
+                                            col {
+                                                style: "flex-1 min-w-0 gap-0.5"
+                                                text lr.title {
+                                                    onclick: .SelectItem(lr.id)
+                                                    style: "text-sm text-foreground"
+                                                }
+                                                text lr.parent_label { style: "text-xs text-muted-foreground" }
+                                            }
+                                            row {
+                                                style: "items-center gap-2 shrink-0"
+                                                text lr.status_label { style: "text-xs text-muted-foreground" }
+                                                if lr.due_label != "" {
+                                                    text lr.due_label { style: "text-xs text-muted-foreground" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                row {
+                                    style: "items-center gap-2 px-2 py-2 pt-4 shrink-0"
+                                    text "已完成" { style: "text-sm font-semibold text-foreground" }
+                                    text f"${.store.n_done}" { style: "text-xs text-muted-foreground" }
+                                }
+                                for lr in .store.list_rows {
+                                    if lr.group == "done" {
+                                        row {
+                                            key: lr.id
+                                            style: list_row
+                                            icon (name: "check-square", size: 15, style: "text-primary shrink-0")
+                                            col {
+                                                style: "flex-1 min-w-0 gap-0.5"
+                                                text lr.title {
+                                                    onclick: .SelectItem(lr.id)
+                                                    style: "text-sm text-muted-foreground line-through"
+                                                }
+                                                text lr.parent_label { style: "text-xs text-muted-foreground" }
+                                            }
+                                            if lr.due_label != "" {
+                                                text lr.due_label { style: "text-xs text-muted-foreground shrink-0" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if .store.list_rows.len() == 0 {
+                                    text "当前范围没有工作项" { style: "text-sm text-muted-foreground py-10 text-center" }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── 详情卡 ─────────────────────────────────────
+                    col {
+                        style: "w-80 shrink-0 bg-card border border-border rounded-xl p-5 gap-3 overflow-y-auto"
+                        if .store.sel_empty {
+                            text "选择一项查看详情" { style: "text-sm text-muted-foreground py-10 text-center" }
+                        } else {
+                            row {
+                                style: "items-start gap-2"
+                                icon (name: "file-text", size: 18, style: "text-muted-foreground shrink-0 mt-0.5")
+                                col {
+                                    style: "flex-1 min-w-0 gap-1"
+                                    text .store.sel_title { style: "text-lg font-semibold text-foreground" }
+                                    text f"#${.store.selected_id}" { style: "text-xs text-muted-foreground" }
+                                }
+                            }
+                            row {
+                                style: "items-center gap-2"
+                                text .store.sel_status_label {
+                                    style: "text-xs bg-primary/10 text-primary rounded-full px-2.5 py-1"
+                                }
+                                text .store.sel_kind { style: "text-xs text-muted-foreground" }
+                            }
+
+                            if .store.edit_open {
+                                col {
+                                    style: "gap-2 pt-2 border-t border-border"
+                                    text "标题" { style: "text-xs text-muted-foreground" }
+                                    input {
+                                        value: .store.edit_title
+                                        oninput: .EditTitle
+                                        onenter: .CommitEdit
+                                        placeholder: "工作项标题"
+                                        style: field_input
+                                    }
+                                    text "日期（YYYY-MM-DD，可空）" { style: "text-xs text-muted-foreground" }
+                                    input {
+                                        value: .store.edit_due
+                                        oninput: .EditDue
+                                        placeholder: "YYYY-MM-DD"
+                                        style: field_input
+                                    }
+                                    text "状态" { style: "text-xs text-muted-foreground" }
+                                    row {
+                                        style: "items-center gap-1"
+                                        button {
+                                            onclick: .EditStatus("todo")
+                                            style: if .store.edit_status == "todo" { chip_on } else { chip }
+                                            text "待开始" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditStatus("doing")
+                                            style: if .store.edit_status == "doing" { chip_on } else { chip }
+                                            text "进行中" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditStatus("review")
+                                            style: if .store.edit_status == "review" { chip_on } else { chip }
+                                            text "待复审" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditStatus("done")
+                                            style: if .store.edit_status == "done" { chip_on } else { chip }
+                                            text "已交付" { style: "text-xs" }
+                                        }
+                                    }
+                                    row {
+                                        style: "items-center gap-2 pt-1"
+                                        button "保存" {
+                                            onclick: .CommitEdit
+                                            style: primary_btn
+                                        }
+                                        button "取消" {
+                                            onclick: .CancelEdit
+                                            style: ghost_btn
+                                        }
+                                    }
+                                }
+                            } else {
+                                col {
+                                    style: "gap-2 pt-2 border-t border-border"
+                                    row {
+                                        style: "items-center justify-between"
+                                        text "日期" { style: "text-xs text-muted-foreground" }
+                                        if .store.sel_due != "" {
+                                            text .store.sel_due { style: "text-xs text-foreground" }
+                                        } else {
+                                            text "未安排" { style: "text-xs text-muted-foreground" }
+                                        }
+                                    }
+                                    row {
+                                        style: "items-center justify-between"
+                                        text "上级" { style: "text-xs text-muted-foreground" }
+                                        text .store.sel_parent_title { style: "text-xs text-foreground" }
+                                    }
+                                    if .store.sel_path != "" {
+                                        text f"路径：${.store.sel_path}" { style: "text-xs text-muted-foreground" }
+                                    }
+                                    if .store.sel_child_label != "" {
+                                        text f"${.store.sel_child_label}" { style: "text-xs text-muted-foreground" }
+                                    }
+                                    row {
+                                        style: "items-center justify-between"
+                                        text "来源" { style: "text-xs text-muted-foreground" }
+                                        text .store.sel_source { style: "text-xs text-foreground" }
+                                    }
+                                    text "依赖" { style: "text-xs text-muted-foreground pt-1" }
+                                    row {
+                                        style: "items-center gap-1.5 px-2 py-1.5 border border-border rounded-md"
+                                        icon (name: "link-2", size: 12, style: "text-muted-foreground shrink-0")
+                                        text .store.sel_dep_label { style: "text-xs text-foreground" }
+                                    }
+                                    text "贡献于" { style: "text-xs text-muted-foreground pt-1" }
+                                    row {
+                                        style: "items-center gap-1.5 px-2 py-1.5 border border-border rounded-md"
+                                        icon (name: "git-branch", size: 12, style: "text-muted-foreground shrink-0")
+                                        text .store.sel_contrib_label { style: "text-xs text-foreground" }
+                                    }
+                                }
+                                row {
+                                    style: "items-center gap-2 pt-2"
+                                    button "编辑" {
+                                        onclick: .OpenEdit
+                                        style: primary_btn
+                                    }
+                                    if .store.confirm_delete {
+                                        button "确认删除" {
+                                            onclick: .DeleteSelected
+                                            style: "h-8 px-3 items-center justify-center rounded-md text-sm bg-destructive text-primary-foreground"
+                                        }
+                                        button "取消" {
+                                            onclick: .CancelDelete
+                                            style: ghost_btn
+                                        }
+                                    } else {
+                                        button "删除" {
+                                            onclick: .AskDelete
+                                            style: "h-8 px-3 items-center justify-center rounded-md text-sm border border-border text-destructive hover:bg-destructive/10"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 
-    // PLAN-024 R18：桌面 dashboard 待办卡——active_count 大字 + 标签，
-    // 与主窗同 store（活渲染面）；纯前端无后端 → 静默孵化主 tab 场景。
-    // PLAN-035 T-06：3×2 声明（span 标记 = 宿主 dashboard_declared_span
-    // 文本探测契约）+ 双列布局——左计数 / 右未完成前三（store Recompute
-    // 派生，truncate 截断安全；AC-07）。
+    // desktop dashboard 卡：未完成计数 + 前三标题（同 store 活渲染面）
     view mini {
         // dashboard span: 3
         col {
@@ -92,27 +710,17 @@ widget App {
                 style: "items-center justify-center gap-4 w-full"
                 col {
                     style: "items-center gap-0.5 w-16"
-                    text .store.active_count {
+                    text f"${.store.n_next}" {
                         style: "text-3xl font-semibold text-foreground tabular-nums text-center"
                     }
-                    text "待办未完成" {
+                    text "未完成" {
                         style: "text-xs text-muted-foreground"
                     }
                 }
                 col {
-                    style: "gap-1 w-32"
-                    if .store.preview1 != "" {
-                        text f"· ${.store.preview1}" {
-                            style: "text-xs text-muted-foreground truncate"
-                        }
-                    }
-                    if .store.preview2 != "" {
-                        text f"· ${.store.preview2}" {
-                            style: "text-xs text-muted-foreground truncate"
-                        }
-                    }
-                    if .store.preview3 != "" {
-                        text f"· ${.store.preview3}" {
+                    style: "gap-1 w-40"
+                    for tr in .store.tree_rows {
+                        text f"· ${tr.label}" {
                             style: "text-xs text-muted-foreground truncate"
                         }
                     }
@@ -126,16 +734,92 @@ widget App {
             store.Init()
         }
 
-        .StoreInput(text) -> {
-            store.SetInput(text)
+        .SetView(v) -> {
+            store.SetView(v)
         }
 
-        .AddTodo -> {
-            store.AddTodo()
+        .SetScope(s) -> {
+            store.SetScope(s)
         }
 
-        .ToggleAll -> {
-            store.ToggleAll()
+        .ToggleExpand(id) -> {
+            store.ToggleExpand(id)
+        }
+
+        .SelectItem(id) -> {
+            store.SelectItem(id)
+        }
+
+        .OpenCreator(k) -> {
+            store.OpenCreator(k)
+        }
+
+        .CancelCreator -> {
+            store.CancelCreator()
+        }
+
+        .NewTitle(t) -> {
+            store.NewTitle(t)
+        }
+
+        .NewDue(t) -> {
+            store.NewDue(t)
+        }
+
+        .NewKind(k) -> {
+            store.NewKind(k)
+        }
+
+        .CreateNew -> {
+            store.CreateNew()
+        }
+
+        .OpenEdit -> {
+            store.OpenEdit()
+        }
+
+        .CancelEdit -> {
+            store.CancelEdit()
+        }
+
+        .EditTitle(t) -> {
+            store.EditTitle(t)
+        }
+
+        .EditDue(t) -> {
+            store.EditDue(t)
+        }
+
+        .EditStatus(s) -> {
+            store.EditStatus(s)
+        }
+
+        .CommitEdit -> {
+            store.CommitEdit()
+        }
+
+        .AskDelete -> {
+            store.AskDelete()
+        }
+
+        .CancelDelete -> {
+            store.CancelDelete()
+        }
+
+        .DeleteSelected -> {
+            store.DeleteSelected()
+        }
+
+        .MoveItem(id, s) -> {
+            store.MoveItem(id, s)
+        }
+
+        .ShiftItem(id, d) -> {
+            store.ShiftItem(id, d)
+        }
+
+        .DismissErr -> {
+            store.DismissErr()
         }
     }
 }

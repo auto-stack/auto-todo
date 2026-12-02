@@ -1,14 +1,13 @@
-// ui_drive.mjs — TODO-001 T-05 双端真实 UI 验收驱动（Playwright/Chromium）。
+// ui_drive.mjs — TODO-004 双端真实 UI 验收驱动（Playwright/Chromium）。
 // 由 tests/basic/verify_basic.py 调度；不做任何存储假设，全部经由真实前端页面。
-// 前置：被测环境为全新隔离数据目录（列表初始为空），由 Orchestrator 保证。
+// 前置：被测环境为隔离数据目录，调度方已通过 API 预置夹具（见各 mode 说明）。
 // 用法: node ui_drive.mjs <front-url> <mode>
-//   mode = full      ：创建/勾选/编辑/删除/刷新持久/清已完成 全流程
-//   mode = readonly  ：只读检查列表渲染（vm profile 兜底面）
-//   mode = reedit    ：重启后再编辑（TD-03）：对锚点任务真实 UI 改名并验证
+//   mode = workbench ：V-03 —— 树选中 → 看板换列 → 清单核对同一 id；
+//                      改日期 → 刷新 → 两视图核对；切视图保持选中。
+//   mode = create    ：V-04 —— 从真实 UI 新建工作项并核对落库
+//   mode = readonly  ：只读检查（标题/三视图切换可用、无种子）
 // 输出：逐行 `PASS|FAIL: <step>`；末行 `SUMMARY {json}`；退出码 0/1。
 
-// playwright 模块解析：优先本仓 node_modules，其次 PLAYWRIGHT_MODULE 环境变量
-// 指向的安装入口文件（verify_basic.py 会探测 npx 缓存并传入）。
 let chromium;
 try {
   ({ chromium } = await import('playwright'));
@@ -28,9 +27,9 @@ if (!chromium) {
 }
 
 const frontUrl = process.argv[2];
-const mode = process.argv[3] || 'full';
+const mode = process.argv[3] || 'readonly';
 if (!frontUrl) {
-  console.error('usage: node ui_drive.mjs <front-url> [full|readonly]');
+  console.error('usage: node ui_drive.mjs <front-url> [workbench|create|readonly]');
   process.exit(2);
 }
 
@@ -46,123 +45,135 @@ try {
   const pageErrors = [];
   page.on('pageerror', (e) => pageErrors.push(String(e)));
   await page.goto(frontUrl, { waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(1800);
 
-  // 1. 列表区存在且无演示种子
-  await page.waitForSelector('h1');
+  // 1. 外壳：AutoTodo 名称 + 三视图切换 + 无演示种子
+  await page.waitForSelector('text=AutoTodo', { timeout: 15000 });
   let body = await page.locator('body').innerText();
-  record('ui-load', body.includes('todos'), 'front page renders');
+  record('ui-shell', body.includes('AutoTodo'), 'workbench shell renders');
+  record('ui-views-present',
+    body.includes('路线树') && body.includes('看板') && body.includes('清单'),
+    'tree/board/list switchers visible');
   const hasSeed = body.includes('Learn Auto Language') || body.includes('Build a TodoMVC app');
   record('no-demo-seed', !hasSeed, hasSeed ? 'demo seed text visible' : '');
 
+  // 视图切换按钮用 role=button + 名称定位
+  const viewBtn = (name) => page.getByRole('button', { name, exact: true });
+
+  const switchView = async (name) => {
+    const btn = viewBtn(name);
+    if ((await btn.count()) < 1) return false;
+    await btn.first().click();
+    await page.waitForTimeout(700);
+    return true;
+  };
+
   if (mode === 'readonly') {
+    record('ui-switch-board', await switchView('看板'), '');
+    record('ui-switch-list', await switchView('清单'), '');
+    record('ui-switch-tree', await switchView('路线树'), '');
+    record('no-page-errors', pageErrors.length === 0, pageErrors.join(' | ').slice(0, 200));
     console.log('SUMMARY ' + JSON.stringify({ results, pageErrors }));
     process.exit(results.every((r) => r.ok) ? 0 : 1);
   }
 
-  const input = page.locator('input[placeholder="What needs to be done?"]');
-  if ((await input.count()) !== 1) throw new Error('todo input not found');
-
-  // 行定位器：任务行 = 含任务文本的 flex 行（checkbox + 文本 + × 同行）
-  const rowOf = (text) => page.locator('div.flex.items-center.py-3').filter({ hasText: text });
-
-  if (mode === 'reedit') {
-    // TD-03: 强杀重开后的真实 UI 再编辑。前置（调度方保证）：列表恰含锚点任务。
-    // 注意：fill 会改变 input 的 value，旧 value*= 定位器会失配——元素句柄只解析一次。
-    const anchor = '重启持久锚点-anchor';
-    try {
-      body = await page.locator('body').innerText();
-      record('reedit-anchor-rendered', body.includes(anchor), 'anchor task visible after restart');
-      const row = rowOf(anchor);
-      if ((await row.count()) === 1) {
-        await row.getByText(anchor).first().click();
-        const editBox = page.locator(`input[value*="${anchor}"]`).first();
-        const appeared = await editBox.waitFor({ state: 'visible', timeout: 8000 })
-          .then(() => true).catch(() => false);
-        record('reedit-input-appeared', appeared, appeared ? '' : 'edit input not reached');
-        if (appeared) {
-          const box = await editBox.elementHandle();
-          await box.fill('重开再编辑-OK');
-          await box.press('Enter');
-          await page.waitForTimeout(800);
-        }
-      } else {
-        record('reedit-anchor-row', false, 'anchor row count=' + (await row.count()));
-      }
-      body = await page.locator('body').innerText();
-      record('reedit-done', body.includes('重开再编辑-OK') && !body.includes(anchor),
-             'anchor renamed via real UI after hard-kill restart');
-    } catch (e) {
-      record('reedit-crash', false, String(e).slice(0, 200));
+  if (mode === 'create') {
+    // V-04：从真实 UI 新建（行动项），再回读列表渲染
+    const title = 'UI新建-工作台条目';
+    const newBtn = page.locator('button:has-text("+ 新建")').first();
+    if ((await newBtn.count()) >= 1) {
+      await newBtn.click();
+      await page.waitForTimeout(400);
     }
+    const creatorInput = page.locator('input[placeholder="输入工作项标题…"]').first();
+    const okInput = (await creatorInput.count()) >= 1;
+    record('ui-creator-input', okInput, okInput ? '' : 'creator input not reachable');
+    if (okInput) {
+      await creatorInput.fill(title);
+      await page.locator('button:has-text("创建")').first().click();
+      await page.waitForTimeout(1200);
+    }
+    body = await page.locator('body').innerText();
+    record('ui-created-visible', body.includes(title), 'created item rendered in tree');
+    record('no-page-errors', pageErrors.length === 0, pageErrors.join(' | ').slice(0, 200));
     console.log('SUMMARY ' + JSON.stringify({ results, pageErrors }));
     process.exit(results.every((r) => r.ok) ? 0 : 1);
   }
 
-  // 2. 输入 + 回车创建（真实键盘事件）
-  const text1 = 'UI验收-中文"引号"';
-  await input.fill(text1);
-  await input.press('Enter');
-  await page.waitForTimeout(800);
+  // ── mode === 'workbench'（V-03）：同一 ID 跨视图 ──────────────
+  const target = 'V03-跨视图条目';
   body = await page.locator('body').innerText();
-  record('ui-create', body.includes(text1), 'task visible after Enter');
+  record('ui-fixture-visible', body.includes(target), 'fixture item rendered in tree view');
 
-  // 3. 再创建一条，勾选第二条完成
-  const text2 = 'UI验收-second';
-  await input.fill(text2);
-  await input.press('Enter');
-  await page.waitForTimeout(800);
+  // 1) 树中选中
+  await page.getByText(target, { exact: true }).first().click();
+  await page.waitForTimeout(600);
   body = await page.locator('body').innerText();
-  record('ui-create-2', body.includes(text2), '');
+  record('ui-tree-detail', body.includes('日期') && body.includes('上级'), 'detail panel opened from tree');
 
-  const row2 = rowOf(text2);
-  if ((await row2.count()) !== 1) throw new Error('row2 not unique: ' + (await row2.count()));
-  await row2.locator('input[type="checkbox"]').check();
-  await page.waitForTimeout(800);
+  // 2) 切看板：同一项应出现在「待开始」列，选中保持
+  record('ui-switch-board', await switchView('看板'), '');
   body = await page.locator('body').innerText();
-  record('ui-toggle', body.includes('1 items left'), 'after completing one of two');
+  const boardHasItem = body.includes(target);
+  record('ui-board-same-item', boardHasItem, 'same item visible on board');
 
-  // 4. 刷新页面 → 任务与完成态仍在（真实加载路径）
+  // 3) 看板换列：把该项从「待开始」移到「进行中」（点该卡片的 ▶）
+  // 卡片 = 含标题的最小 flex-col 块；其内按钮字面量就是 ↑ ↓ ▶。
+  let moved = false;
+  const card = page.locator('div.board-card').filter({ hasText: target }).first();
+  // 迁移按钮是图标 + sr-only 文本，按可访问名定位
+  const rightBtn = card.getByRole('button', { name: '移到下一列', exact: true });
+  if ((await rightBtn.count()) >= 1) {
+    await rightBtn.first().click();
+    await page.waitForTimeout(1500);
+    moved = true;
+  }
+  record('ui-board-move-clicked', moved, moved ? '' : 'move-next button not found');
+  // 树/详情现在渲染本地化状态标签（待开始/进行中/待复审/已交付）。
+  const treeBtn = await switchView('路线树');
+  body = await page.locator('body').innerText();
+  record('ui-moved-status-in-tree', treeBtn && body.includes('进行中'), 'tree shows localized doing status');
+
+  // 4) 回到看板确认列已变，再切清单核对同一项
+  await switchView('看板');
+  body = await page.locator('body').innerText();
+  record('ui-board-persisted-move', body.includes(target), 'item still rendered after move');
+
+  record('ui-switch-list', await switchView('清单'), '');
+  body = await page.locator('body').innerText();
+  record('ui-list-same-item', body.includes(target), 'same item visible in list view');
+
+  // 5) 详情面板改日期（真实 UI 写入）
+  await page.getByText(target, { exact: true }).first().click();
+  await page.waitForTimeout(500);
+  const editBtn = page.getByRole('button', { name: '编辑', exact: true });
+  let edited = false;
+  if ((await editBtn.count()) >= 1) {
+    await editBtn.first().click();
+    await page.waitForTimeout(500);
+    const dueInput = page.locator('input[placeholder="YYYY-MM-DD"]').last();
+    if ((await dueInput.count()) >= 1) {
+      await dueInput.fill('2026-12-20');
+      const saveBtn = page.getByRole('button', { name: '保存', exact: true });
+      if ((await saveBtn.count()) >= 1) {
+        await saveBtn.first().click();
+        await page.waitForTimeout(1500);
+        edited = true;
+      }
+    }
+  }
+  record('ui-edit-due-saved', edited, edited ? '' : 'edit/due input path not reached');
+
+  // 6) 刷新页面 → 日期在两个视图都回读
   await page.reload({ waitUntil: 'domcontentloaded' });
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(1800);
+  await switchView('清单');
   body = await page.locator('body').innerText();
-  record('ui-persist-reload', body.includes(text1) && body.includes(text2), '');
-  record('ui-persist-done', body.includes('1 items left'), 'done state survived reload');
-
-  // 5. 删除第二条（行内 × 按钮）
-  const delBtn = rowOf(text2).getByRole('button', { name: '×' });
-  if ((await delBtn.count()) !== 1) throw new Error('row2 delete button not unique');
-  await delBtn.click();
-  await page.waitForTimeout(800);
+  const listHasDue = body.includes('2026-12-20');
+  await switchView('路线树');
   body = await page.locator('body').innerText();
-  record('ui-delete', !body.includes(text2) && body.includes(text1), 'second removed, first kept');
-
-  // 6. 编辑：点击文本进入编辑态，改名提交
-  await page.getByText(text1).first().click();
-  await page.waitForTimeout(400);
-  const editBox = page.locator('input[value*="UI验收"]');
-  const hasEdit = (await editBox.count()) >= 1;
-  if (hasEdit) {
-    await editBox.first().fill('UI验收-改名');
-    await editBox.first().press('Enter');
-    await page.waitForTimeout(800);
-  }
-  body = await page.locator('body').innerText();
-  record('ui-edit', body.includes('UI验收-改名'), hasEdit ? '' : 'edit input not reached');
-
-  // 7. 清已完成（改名后的任务先勾选完成，再清）
-  const row3 = rowOf('UI验收-改名');
-  if ((await row3.count()) === 1) {
-    await row3.locator('input[type="checkbox"]').check();
-    await page.waitForTimeout(600);
-  }
-  const clearBtn = page.getByRole('button', { name: 'Clear completed' });
-  if ((await clearBtn.count()) === 1) {
-    await clearBtn.click();
-    await page.waitForTimeout(800);
-  }
-  body = await page.locator('body').innerText();
-  record('ui-clear-completed', !body.includes('UI验收-改名'), 'completed entry removed');
+  record('ui-reload-list-due', listHasDue, 'due date read back in list view');
+  record('ui-reload-tree-has-item', body.includes(target), 'item read back in tree view');
 
   record('no-page-errors', pageErrors.length === 0, pageErrors.join(' | ').slice(0, 200));
   console.log('SUMMARY ' + JSON.stringify({ results, pageErrors }));

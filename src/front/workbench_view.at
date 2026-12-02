@@ -1,0 +1,425 @@
+// front/workbench_view.at — 工作台派生视图的纯函数（TODO-004 T-02）。
+//
+// 为什么单独成模块：VM 轨的 store 方法之间不能互相调用（实测
+// `Undefined variable: self`，见 Plan §10），因此派生逻辑不能留在 store
+// 的 .BuildX -> 处理器里。本模块与 auto-database/tree_util、auto-calendar/
+// calendar_util 同款：store `use` 这些纯函数，在 handler 内一次性算出
+// 物化行数组，视图只读字段（视图内不调函数——Plan 402）。
+//
+// VM 轨遍历纪律（PLAN-614 实证）：遍历**函数参数**列表要 while + 索引；
+// for-in 对参数列表会迭代零次。本模块统一 while + 索引。
+
+use types: WorkItem, ItemLink, TreeRow, BoardRow, ListRow
+
+/// 行内缩进（px 字符串，作为 inline style 生效——HTML 折叠行首空格，
+/// 且 Tailwind JIT 扫不到运行时拼出的类名）。
+pub fn indent_style(depth int) str {
+    if depth <= 0 {
+        return "padding-left: 4px"
+    }
+    if depth == 1 {
+        return "padding-left: 26px"
+    }
+    if depth == 2 {
+        return "padding-left: 48px"
+    }
+    if depth == 3 {
+        return "padding-left: 70px"
+    }
+    return "padding-left: 92px"
+}
+
+/// 工作项类型的中文标签。
+pub fn kind_label(k str) str {
+    if k == "goal" {
+        return "目标"
+    }
+    if k == "roadmap" {
+        return "路线图"
+    }
+    if k == "milestone" {
+        return "里程碑"
+    }
+    if k == "plan" {
+        return "Plan"
+    }
+    if k == "phase" {
+        return "Phase"
+    }
+    return "行动项"
+}
+
+/// 看板列的中文标签。
+pub fn status_label(s str) str {
+    if s == "todo" {
+        return "待开始"
+    }
+    if s == "doing" {
+        return "进行中"
+    }
+    if s == "review" {
+        return "待复审"
+    }
+    return "已交付"
+}
+
+/// 在 items 中按 id 找下标；找不到返回 -1。
+pub fn index_of(items []WorkItem, id int) int {
+    var found int = -1
+    var i int = 0
+    while i < items.len() {
+        if items[i].id == id {
+            found = i
+        }
+        i = i + 1
+    }
+    return found
+}
+
+/// 某项的父 id（找不到返回 0）。
+pub fn parent_of(items []WorkItem, id int) int {
+    var p int = 0
+    var i int = 0
+    while i < items.len() {
+        if items[i].id == id {
+            p = items[i].parent_id
+        }
+        i = i + 1
+    }
+    return p
+}
+
+/// 某项的标题（找不到返回空串）。
+pub fn title_of(items []WorkItem, id int) str {
+    var t str = ""
+    if id > 0 {
+        var i int = 0
+        while i < items.len() {
+            if items[i].id == id {
+                t = items[i].title
+            }
+            i = i + 1
+        }
+    }
+    return t
+}
+
+/// 祖先面包屑（根在左，`›` 分隔）。
+pub fn path_of(items []WorkItem, id int) str {
+    var parts str = ""
+    var cur int = parent_of(items, id)
+    var guard int = 0
+    while guard < 32 && cur > 0 {
+        var t str = title_of(items, cur)
+        if parts == "" {
+            parts = t
+        } else {
+            parts = t + " › " + parts
+        }
+        cur = parent_of(items, cur)
+        guard = guard + 1
+    }
+    return parts
+}
+
+/// 层级深度（顶层 = 0）。
+pub fn depth_of(items []WorkItem, id int) int {
+    var depth int = 0
+    var cur int = parent_of(items, id)
+    var guard int = 0
+    while guard < 64 && cur > 0 {
+        depth = depth + 1
+        cur = parent_of(items, cur)
+        guard = guard + 1
+    }
+    return depth
+}
+
+/// 子项数量。
+pub fn child_count(items []WorkItem, id int) int {
+    var n int = 0
+    var i int = 0
+    while i < items.len() {
+        if items[i].parent_id == id {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+/// 范围判定：all / inbox（无父行动项）/ today（到期于今日或更早未完成）。
+pub fn in_scope(it WorkItem, scope str, today str) bool {
+    if scope == "inbox" {
+        if it.kind != "action" {
+            return false
+        }
+        if it.parent_id != 0 {
+            return false
+        }
+        return true
+    }
+    if scope == "today" {
+        if it.status == "done" {
+            return false
+        }
+        if it.due_date == "" {
+            return false
+        }
+        return it.due_date <= today
+    }
+    return true
+}
+
+/// 关系标签：把与 id 相关的边渲染成「→ 标题、← 标题」。
+pub fn link_label(items []WorkItem, links []ItemLink, id int, kind str) str {
+    var out str = ""
+    var i int = 0
+    while i < links.len() {
+        var l ItemLink = links[i]
+        if l.kind == kind {
+            var other int = 0
+            var arrow str = ""
+            if l.from_id == id {
+                other = l.to_id
+                arrow = "→ "
+            } else if l.to_id == id {
+                other = l.from_id
+                arrow = "← "
+            }
+            if other > 0 {
+                var t str = title_of(items, other)
+                if out == "" {
+                    out = arrow + t
+                } else {
+                    out = out + "、" + arrow + t
+                }
+            }
+        }
+        i = i + 1
+    }
+    if out == "" {
+        return "无"
+    }
+    return out
+}
+
+/// 升序 id 表（选择排序；.at 无 sort 原语）。
+pub fn ids_ascending(items []WorkItem) []int {
+    var out []int = []
+    var used []int = []
+    var n int = items.len()
+    var k int = 0
+    while k < n {
+        var best int = 0
+        var found bool = false
+        var i int = 0
+        while i < items.len() {
+            var it WorkItem = items[i]
+            var skip bool = false
+            var u int = 0
+            while u < used.len() {
+                if used[u] == it.id {
+                    skip = true
+                }
+                u = u + 1
+            }
+            if skip == false {
+                if found == false {
+                    best = it.id
+                    found = true
+                } else if it.id < best {
+                    best = it.id
+                }
+            }
+            i = i + 1
+        }
+        if found {
+            out.push(best)
+            used.push(best)
+        }
+        k = k + 1
+    }
+    return out
+}
+
+/// 树行派生：按 id 升序、父先于子；未展开的子树不产出。
+pub fn build_tree(items []WorkItem, expanded []int, scope str, today str, selected int) []TreeRow {
+    var order []int = ids_ascending(items)
+    var rows []TreeRow = []
+    var emitted []int = []
+    var n int = order.len()
+    var guard int = 0
+    var progress bool = true
+    while guard < 256 && progress {
+        progress = false
+        var i int = 0
+        while i < n {
+            var idx int = index_of(items, order[i])
+            if idx >= 0 {
+                var it WorkItem = items[idx]
+                var already bool = false
+                var e int = 0
+                while e < emitted.len() {
+                    if emitted[e] == it.id {
+                        already = true
+                    }
+                    e = e + 1
+                }
+                if already == false {
+                    var ready bool = true
+                    if it.parent_id != 0 {
+                        ready = false
+                        var pe bool = false
+                        var px bool = false
+                        var j int = 0
+                        while j < emitted.len() {
+                            if emitted[j] == it.parent_id {
+                                pe = true
+                            }
+                            j = j + 1
+                        }
+                        var x int = 0
+                        while x < expanded.len() {
+                            if expanded[x] == it.parent_id {
+                                px = true
+                            }
+                            x = x + 1
+                        }
+                        if pe && px {
+                            ready = true
+                        }
+                    }
+                    if ready {
+                        var depth int = depth_of(items, it.id)
+                        var kids int = child_count(items, it.id)
+                        var row_cls str = "py-1.5 pr-2 gap-2 rounded-md hover:bg-accent/50"
+                        if it.id == selected {
+                            row_cls = "py-1.5 pr-2 gap-2 rounded-md bg-primary/10"
+                        }
+                        var tr TreeRow = TreeRow {
+                            id: it.id,
+                            label: it.title,
+                            path: path_of(items, it.id),
+                            depth: depth,
+                            kind: it.kind,
+                            kind_label: kind_label(it.kind),
+                            kind_icon: "",
+                            status: it.status,
+                            status_label: status_label(it.status),
+                            due_date: it.due_date,
+                            chevron: "·",
+                            child_label: "",
+                            has_children: false,
+                            is_open: false,
+                            indent_style: indent_style(depth),
+                            row_cls: row_cls,
+                        }
+                        if kids > 0 {
+                            tr.has_children = true
+                            var is_open bool = false
+                            var x2 int = 0
+                            while x2 < expanded.len() {
+                                if expanded[x2] == it.id {
+                                    is_open = true
+                                }
+                                x2 = x2 + 1
+                            }
+                            if is_open {
+                                tr.chevron = "▾"
+                                tr.is_open = true
+                            } else {
+                                tr.chevron = "▸"
+                            }
+                            tr.child_label = f"${kids} 子项"
+                        }
+                        if in_scope(it, scope, today) {
+                            rows.push(tr)
+                        }
+                        emitted.push(it.id)
+                        progress = true
+                    }
+                }
+            }
+            i = i + 1
+        }
+        guard = guard + 1
+    }
+    return rows
+}
+
+/// 看板行派生（列内序号 pos；列计数由调用方按 rows 统计）。
+pub fn build_board(items []WorkItem, scope str, today str) []BoardRow {
+    var rows []BoardRow = []
+    var n_todo int = 0
+    var n_doing int = 0
+    var n_review int = 0
+    var n_done int = 0
+    var i int = 0
+    while i < items.len() {
+        var it WorkItem = items[i]
+        if in_scope(it, scope, today) {
+            var pos int = 0
+            if it.status == "todo" {
+                pos = n_todo
+                n_todo = n_todo + 1
+            } else if it.status == "doing" {
+                pos = n_doing
+                n_doing = n_doing + 1
+            } else if it.status == "review" {
+                pos = n_review
+                n_review = n_review + 1
+            } else {
+                pos = n_done
+                n_done = n_done + 1
+            }
+            var b BoardRow = BoardRow {
+                id: it.id,
+                title: it.title,
+                meta: status_label(it.status),
+                kind_icon: "",
+                col: it.status,
+                pos: pos,
+                due_label: it.due_date,
+            }
+            rows.push(b)
+        }
+        i = i + 1
+    }
+    return rows
+}
+
+/// 清单行派生（next / done 两组）。
+pub fn build_list(items []WorkItem, scope str, today str) []ListRow {
+    var rows []ListRow = []
+    var i int = 0
+    while i < items.len() {
+        var it WorkItem = items[i]
+        if in_scope(it, scope, today) {
+            var group str = "next"
+            var dm str = ""
+            if it.status == "done" {
+                group = "done"
+                dm = "✓"
+            }
+            var parent_label str = "独立行动"
+            var ptitle str = title_of(items, it.parent_id)
+            if ptitle != "" {
+                parent_label = ptitle
+            }
+            var lr ListRow = ListRow {
+                id: it.id,
+                title: it.title,
+                group: group,
+                kind_icon: "",
+                done_mark: dm,
+                parent_label: parent_label,
+                due_label: it.due_date,
+                status_label: status_label(it.status),
+            }
+            rows.push(lr)
+        }
+        i = i + 1
+    }
+    return rows
+}

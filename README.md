@@ -1,10 +1,14 @@
 # auto-todo
 
-待办，使用 AutoLang / AutoUI 开发的独立应用。
-
-AutoTodo 的下一版将提供多视图工作台、共享工作项服务与嵌入式行动项面板。
+AutoTodo 工作台，使用 AutoLang / AutoUI 开发的独立应用：路线树、看板、清单
+三个视图共享同一份稳定工作项与关系。
 见 [产品设计与界面图](docs/design/01-autotodo-work-items.md)和 [产品路线图](docs/roadmap-v0.6.md)。
 通用 TodoMVC 教学示例见 [AutoUI Demo](../auto-ui/examples/ui/013-todo/README.md)。
+
+更新：2026-12-02。[TODO-004](docs/plans/004-work-items-and-multi-view.md) 已实施：
+原生工作项存储（`schema_v=2`）+ v1 老库可恢复升级 + 三视图工作台。现行规范见
+[work-items.md](docs/specs/todo/work-items.md)（工作项内核与多视图）与
+[basic-capabilities.md](docs/specs/todo/basic-capabilities.md)（兼容面与升级映射）。
 
 更新：2026-11-03。001已交付归档/r2、7/7（真实CRUD、稳定ID、SQLite恢复）。
 002（独立启动、进程隔离与双端回归）已实施交付：验证入口只按 spawn 树清理本次进程
@@ -25,19 +29,30 @@ auto run -r vm
 
 前端端口：`17814`。后端端口：`17815`。
 
-存储（TODO-001 起）：SQLite 单文件库，默认 `%APPDATA%/auto-todo/data/todos.db`；
-`AUTO_TODO_DATA` 可整体覆盖数据目录（测试隔离用）。新库为空、无演示种子；
-每次成功变更后写 `todos.db.bak` 快照，主库损坏时自动从备份恢复，双损坏时明确
-报错且原件不动。测试故障注入：`AUTO_TODO_FAULT=write_fail|commit_fail|after_commit_fail`。
+存储（TODO-004 起 `schema_v=2`）：SQLite 单文件库，默认
+`%APPDATA%/auto-todo/data/todos.db`；`AUTO_TODO_DATA` 可整体覆盖数据目录
+（测试隔离用）。新库为空、无演示种子；每次成功变更后写 `todos.db.bak` 快照，
+主库损坏时自动从备份恢复，双损坏时明确报错且原件不动。测试故障注入：
+`AUTO_TODO_FAULT=write_fail|commit_fail|after_commit_fail`。
 
-## 基本能力验证（TODO-001/002）
+首页直接进入 AutoTodo 工作台（左：全部工作项/收件箱/今天；中：路线树/看板/清单
+切换；右：详情，可编辑标题、日期、状态与删除）。旧 `/api/todos` 端点保持原语义，
+由同一存储的 `kind='action'` 项承载；首启 v1 老库自动升级，升级前原件留在
+`todos.db.v1.bak`，失败返回 `upgrade_failed` 且可重试。
+
+## 验证入口（TODO-001/002/004）
 
 ```sh
-python tests/basic/verify_basic.py --profile vue   # API 全量 + 隔离电池 + Vue 真实 UI（Playwright）
-python tests/basic/verify_basic.py --profile vm    # API 全量 + 隔离电池 + VM 真实 UI（AutoUI MCP）
-python tests/basic/verify_basic.py --api-only      # 仅 API/存储/恢复/故障/schema/隔离/负控电池
+python tests/basic/verify_basic.py --profile vue   # API 全量 + v1 升级 + 关系 + 隔离 + Vue 真实 UI（Playwright）
+python tests/basic/verify_basic.py --profile vm    # API 全量 + v1 升级 + 关系 + 隔离 + VM 真实 UI（AutoUI MCP）
+python tests/basic/verify_basic.py --api-only      # API/升级/关系/存储/恢复/故障/schema/隔离/负控电池
 python tests/basic/verify_basic.py --profile vue --cold-prep   # TD-01：清本仓自有生成物后冷首启
 ```
+
+TODO-004 用例对应：V-01 = `upgrade_battery`（旧 ID/原文/完成态保留、快照、水位、
+重开无重复、外来 v1 零写入）；V-02 = `relations_battery`（父子/依赖/贡献正反例与
+重启一致）；V-03 = `ui_drive.mjs workbench` / `vm_drive.py workbench`（同一 ID 跨
+三视图、换列与改日期回读）；V-04 = `create` 模式 + 既有独立启动/重开回归。
 
 前置：`auto` CLI（默认 `D:/autostack/auto-man/target/debug/auto.exe`，可用
 `AUTO_CLI` 覆盖）、node + npx playwright 缓存（`PLAYWRIGHT_MODULE` 可显式指定

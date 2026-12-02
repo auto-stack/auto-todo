@@ -1,0 +1,1082 @@
+// front/workbench_store.at — AutoTodo 工作台单一状态源（TODO-004 T-02）。
+//
+// 三个视图（路线树 / 看板 / 清单）共享同一份 items/links 与选中项；切视图只换
+// 渲染面，不重取、不丢范围与选中。视图不调函数（Plan 402）——所有派生行在
+// store 内物化成结构数组（tree_rows / board_rows / list_rows），视图只读字段。
+//
+// 身份与状态：id 由服务端单调分配，跨视图/排序/重启稳定；status 即看板列
+// （todo|doing|review|done）。日期与"今天"全部来自服务端（today），前端不持时钟。
+//
+// 失败契约沿 TODO-001：load_err/action_err 原样呈现 err_code，绝不假报成功；
+// 失败保留输入（新建/编辑文本不清空）。
+
+use back.api: list_items, create_item, update_item, move_item, delete_item
+use back.api: list_links, create_link, delete_link
+// VM 轨 store 方法之间不能互相调用（实测 Undefined variable: self），派生
+// 逻辑因此放在纯函数模块里，store 只在 handler 内调用一次。
+use workbench_view: build_tree, build_board, build_list
+use workbench_view: in_scope, parent_of, title_of, path_of, child_count
+use workbench_view: kind_label, status_label, link_label
+
+// 树行：label = 缩进 + 标题，path = 祖先面包屑（视图直接读字段，无下标）
+type TreeRow {
+    id int
+    label str
+    path str
+    depth int
+    kind str
+    kind_label str
+    kind_icon str
+    status str
+    status_label str
+    due_date str
+    chevron str
+    child_label str
+    has_children bool
+    is_open bool
+    indent_style str
+    row_cls str
+}
+
+// 看板行：col 为该行所属列，pos 为列内序号
+type BoardRow {
+    id int
+    title str
+    meta str
+    kind_icon str
+    col str
+    pos int
+    due_label str
+}
+
+// 清单行：group = next|done
+type ListRow {
+    id int
+    title str
+    group str
+    kind_icon str
+    done_mark str
+    parent_label str
+    due_label str
+    status_label str
+}
+
+store WorkbenchStore {
+    model {
+        var items []WorkItem = []
+        var links []ItemLink = []
+        var today str = ""
+        var view_mode str = "tree"
+        var scope str = "all"
+        var selected_id int = 0
+        var expanded []int = []
+
+        var tree_rows []TreeRow = []
+        var board_rows []BoardRow = []
+        var list_rows []ListRow = []
+
+        // 列计数（视图头部；视图不能算）
+        var n_todo int = 0
+        var n_doing int = 0
+        var n_review int = 0
+        var n_done int = 0
+        var n_total int = 0
+        var n_next int = 0
+
+        // 选中项投影（详情面板直接读字段）
+        var sel_title str = ""
+        var sel_kind str = ""
+        var sel_status str = ""
+        var sel_status_label str = ""
+        var sel_due str = ""
+        var sel_path str = ""
+        var sel_parent_title str = ""
+        var sel_child_label str = ""
+        var sel_dep_label str = ""
+        var sel_contrib_label str = ""
+        var sel_source str = ""
+        var sel_empty bool = true
+
+        // 新建 / 编辑缓冲
+        var new_title str = ""
+        var new_kind str = "action"
+        var new_due str = ""
+        var creator_open bool = false
+        var edit_open bool = false
+        var edit_title str = ""
+        var edit_due str = ""
+        var edit_status str = ""
+        var edit_parent int = 0
+        var confirm_delete bool = false
+        var drag_id int = 0
+
+        var load_err str = ""
+        var action_err str = ""
+        var view_label str = "路线树"
+        var scope_label str = "全部工作项"
+    }
+
+    msg {
+        Init, Refresh,
+        SetView(str), SetScope(str),
+        ToggleExpand(int), SelectItem(int),
+        OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), CreateNew,
+        OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), CommitEdit,
+        AskDelete, CancelDelete, DeleteSelected,
+        MoveItem(int, str), ShiftItem(int, int),
+        AddDepends(int), AddContributes(int), RemoveLink(int),
+        DismissErr
+    }
+
+    on {
+        .Init -> {
+var rr ItemsResult = list_items()
+                if rr.ok {
+                    .items = rr.items
+                    .today = rr.today
+                    .load_err = ""
+                } else {
+                    .items = []
+                    .today = ""
+                    .load_err = rr.err_code
+                }
+                var llr LinksResult = list_links()
+                if llr.ok {
+                    .links = llr.links
+                }
+                .n_total = .items.len()
+                .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                .board_rows = build_board(.items, .scope, .today)
+                .n_todo = 0
+                .n_doing = 0
+                .n_review = 0
+                .n_done = 0
+                for b in .board_rows {
+                    if b.col == "todo" {
+                        .n_todo = .n_todo + 1
+                    } else if b.col == "doing" {
+                        .n_doing = .n_doing + 1
+                    } else if b.col == "review" {
+                        .n_review = .n_review + 1
+                    } else {
+                        .n_done = .n_done + 1
+                    }
+                }
+                .n_next = .n_todo + .n_doing + .n_review
+                .list_rows = build_list(.items, .scope, .today)
+        }
+
+        // 重取全量工作项 + 关系；失败保留错误码，绝不冒充空数据成功
+        .Refresh -> {
+            var r ItemsResult = list_items()
+            if r.ok {
+                .items = r.items
+                .today = r.today
+                .load_err = ""
+            } else {
+                .items = []
+                .today = ""
+                .load_err = r.err_code
+            }
+            var lr LinksResult = list_links()
+            if lr.ok {
+                .links = lr.links
+            }
+            .n_total = .items.len()
+            .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+            .board_rows = build_board(.items, .scope, .today)
+            .n_todo = 0
+            .n_doing = 0
+            .n_review = 0
+            .n_done = 0
+            for b in .board_rows {
+                if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                } else {
+                    .n_done = .n_done + 1
+                }
+            }
+            .n_next = .n_todo + .n_doing + .n_review
+            .list_rows = build_list(.items, .scope, .today)
+            // 首屏即展开全部有子项的节点并选中首项（进入工作台就能看到层级与详情）
+            if .selected_id == 0 {
+                var next_ids []int = []
+                for it in .items {
+                    if child_count(.items, it.id) > 0 {
+                        next_ids.push(it.id)
+                    }
+                }
+                .expanded = next_ids
+                .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                if .tree_rows.len() > 0 {
+                    .selected_id = .tree_rows[0].id
+                }
+            }
+            .sel_empty = true
+            if .selected_id > 0 {
+                for it in .items {
+                    if it.id == .selected_id {
+                        .sel_empty = false
+                        .sel_title = it.title
+                        .sel_kind = kind_label(it.kind)
+                        .sel_status = it.status
+                        .sel_status_label = status_label(it.status)
+                        .sel_due = it.due_date
+                        .sel_path = path_of(.items, it.id)
+                        .sel_parent_title = title_of(.items, it.parent_id)
+                        if .sel_parent_title == "" {
+                            .sel_parent_title = "无（顶层）"
+                        }
+                        var kids int = child_count(.items, it.id)
+                        .sel_child_label = ""
+                        if kids > 0 {
+                            .sel_child_label = f"${kids} 子项"
+                        }
+                        .sel_source = it.source_ref
+                        if .sel_source == "" {
+                            .sel_source = "原生工作项"
+                        }
+                        .sel_dep_label = link_label(.items, .links, it.id, "depends")
+                        .sel_contrib_label = link_label(.items, .links, it.id, "contributes")
+                    }
+                }
+            }
+            if .sel_empty {
+                .sel_title = ""
+                .sel_kind = ""
+                .sel_status = ""
+                .sel_status_label = ""
+                .sel_due = ""
+                .sel_path = ""
+                .sel_parent_title = ""
+                .sel_child_label = ""
+                .sel_dep_label = ""
+                .sel_contrib_label = ""
+                .sel_source = ""
+            }
+        }
+
+        .SetView(v) -> {
+            .view_mode = v
+            if v == "tree" {
+                .view_label = "路线树"
+            } else if v == "board" {
+                .view_label = "看板"
+            } else {
+                .view_label = "清单"
+            }
+            .n_total = .items.len()
+            .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+            .board_rows = build_board(.items, .scope, .today)
+            .n_todo = 0
+            .n_doing = 0
+            .n_review = 0
+            .n_done = 0
+            for b in .board_rows {
+                if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                } else {
+                    .n_done = .n_done + 1
+                }
+            }
+            .n_next = .n_todo + .n_doing + .n_review
+            .list_rows = build_list(.items, .scope, .today)
+        }
+
+        .SetScope(s) -> {
+            .scope = s
+            if s == "all" {
+                .scope_label = "全部工作项"
+            } else if s == "inbox" {
+                .scope_label = "收件箱"
+            } else {
+                .scope_label = "今天"
+            }
+            .n_total = .items.len()
+            .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+            .board_rows = build_board(.items, .scope, .today)
+            .n_todo = 0
+            .n_doing = 0
+            .n_review = 0
+            .n_done = 0
+            for b in .board_rows {
+                if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                } else {
+                    .n_done = .n_done + 1
+                }
+            }
+            .n_next = .n_todo + .n_doing + .n_review
+            .list_rows = build_list(.items, .scope, .today)
+        }
+
+        .ToggleExpand(id) -> {
+            var open bool = false
+            for e in .expanded {
+                if e == id {
+                    open = true
+                }
+            }
+            var next []int = []
+            for e in .expanded {
+                if e != id {
+                    next.push(e)
+                }
+            }
+            if open == false {
+                next.push(id)
+            }
+            .expanded = next
+            .n_total = .items.len()
+            .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+            .board_rows = build_board(.items, .scope, .today)
+            .n_todo = 0
+            .n_doing = 0
+            .n_review = 0
+            .n_done = 0
+            for b in .board_rows {
+                if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                } else {
+                    .n_done = .n_done + 1
+                }
+            }
+            .n_next = .n_todo + .n_doing + .n_review
+            .list_rows = build_list(.items, .scope, .today)
+        }
+
+        .SelectItem(id) -> {
+            .selected_id = id
+            .confirm_delete = false
+            .edit_open = false
+            .sel_empty = true
+            if .selected_id > 0 {
+                for it in .items {
+                    if it.id == .selected_id {
+                        .sel_empty = false
+                        .sel_title = it.title
+                        .sel_kind = kind_label(it.kind)
+                        .sel_status = it.status
+                        .sel_status_label = status_label(it.status)
+                        .sel_due = it.due_date
+                        .sel_path = path_of(.items, it.id)
+                        .sel_parent_title = title_of(.items, it.parent_id)
+                        if .sel_parent_title == "" {
+                            .sel_parent_title = "无（顶层）"
+                        }
+                        var kids int = child_count(.items, it.id)
+                        .sel_child_label = ""
+                        if kids > 0 {
+                            .sel_child_label = f"${kids} 子项"
+                        }
+                        .sel_source = it.source_ref
+                        if .sel_source == "" {
+                            .sel_source = "原生工作项"
+                        }
+                        .sel_dep_label = link_label(.items, .links, it.id, "depends")
+                        .sel_contrib_label = link_label(.items, .links, it.id, "contributes")
+                    }
+                }
+            }
+            if .sel_empty {
+                .sel_title = ""
+                .sel_kind = ""
+                .sel_status = ""
+                .sel_status_label = ""
+                .sel_due = ""
+                .sel_path = ""
+                .sel_parent_title = ""
+                .sel_child_label = ""
+                .sel_dep_label = ""
+                .sel_contrib_label = ""
+                .sel_source = ""
+            }
+        }
+
+        .OpenCreator(kind) -> {
+            .creator_open = true
+            .new_kind = kind
+            .new_title = ""
+            .new_due = ""
+            if .view_mode == "list" {
+                if .scope == "today" {
+                    .new_due = .today
+                }
+            }
+        }
+
+        .CancelCreator -> {
+            .creator_open = false
+            .new_title = ""
+        }
+
+        .NewTitle(t) -> {
+            .new_title = t
+        }
+
+        .NewDue(t) -> {
+            .new_due = t
+        }
+
+        .NewKind(k) -> {
+            .new_kind = k
+        }
+
+        .CreateNew -> {
+            if .new_title != "" {
+                var parent int = 0
+                if .creator_open {
+                    if .view_mode == "tree" {
+                        if .selected_id > 0 {
+                            parent = .selected_id
+                        }
+                    }
+                }
+                var r ItemResult = create_item(.new_kind, .new_title, parent, .new_due)
+                if r.ok {
+                    .new_title = ""
+                    .creator_open = false
+                    .action_err = ""
+                    var rr ItemsResult = list_items()
+                    if rr.ok {
+                    .items = rr.items
+                    .today = rr.today
+                    .load_err = ""
+                    } else {
+                    .items = []
+                    .today = ""
+                    .load_err = rr.err_code
+                    }
+                    var llr LinksResult = list_links()
+                    if llr.ok {
+                    .links = llr.links
+                    }
+                    .n_total = .items.len()
+                    .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                    .board_rows = build_board(.items, .scope, .today)
+                    .n_todo = 0
+                    .n_doing = 0
+                    .n_review = 0
+                    .n_done = 0
+                    for b in .board_rows {
+                    if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                    } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                    } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                    } else {
+                    .n_done = .n_done + 1
+                    }
+                    }
+                    .n_next = .n_todo + .n_doing + .n_review
+                    .list_rows = build_list(.items, .scope, .today)
+                    .selected_id = r.item.id
+                    .sel_empty = true
+            if .selected_id > 0 {
+                for it in .items {
+                    if it.id == .selected_id {
+                        .sel_empty = false
+                        .sel_title = it.title
+                        .sel_kind = kind_label(it.kind)
+                        .sel_status = it.status
+                        .sel_status_label = status_label(it.status)
+                        .sel_due = it.due_date
+                        .sel_path = path_of(.items, it.id)
+                        .sel_parent_title = title_of(.items, it.parent_id)
+                        if .sel_parent_title == "" {
+                            .sel_parent_title = "无（顶层）"
+                        }
+                        var kids int = child_count(.items, it.id)
+                        .sel_child_label = ""
+                        if kids > 0 {
+                            .sel_child_label = f"${kids} 子项"
+                        }
+                        .sel_source = it.source_ref
+                        if .sel_source == "" {
+                            .sel_source = "原生工作项"
+                        }
+                        .sel_dep_label = link_label(.items, .links, it.id, "depends")
+                        .sel_contrib_label = link_label(.items, .links, it.id, "contributes")
+                    }
+                }
+            }
+            if .sel_empty {
+                .sel_title = ""
+                .sel_kind = ""
+                .sel_status = ""
+                .sel_status_label = ""
+                .sel_due = ""
+                .sel_path = ""
+                .sel_parent_title = ""
+                .sel_child_label = ""
+                .sel_dep_label = ""
+                .sel_contrib_label = ""
+                .sel_source = ""
+            }
+                } else {
+                    // 失败保留输入，可重试
+                    .action_err = r.err_code
+                }
+            }
+        }
+
+        .OpenEdit -> {
+            if .selected_id > 0 {
+                .edit_open = true
+                .edit_title = .sel_title
+                .edit_due = .sel_due
+                .edit_status = .sel_status
+                .edit_parent = parent_of(.items, .selected_id)
+                .confirm_delete = false
+            }
+        }
+
+        .CancelEdit -> {
+            .edit_open = false
+        }
+
+        .EditTitle(t) -> {
+            .edit_title = t
+        }
+
+        .EditDue(t) -> {
+            .edit_due = t
+        }
+
+        .EditStatus(s) -> {
+            .edit_status = s
+        }
+
+        .CommitEdit -> {
+            if .selected_id > 0 {
+                if .edit_title == "" {
+                    .action_err = "blank_input"
+                } else {
+                    var rev int = 0
+                    var r ItemResult = update_item(.selected_id, .edit_title, .edit_status, .edit_due, .edit_parent, rev)
+                    if r.ok {
+                        .edit_open = false
+                        .action_err = ""
+                        var rr ItemsResult = list_items()
+                        if rr.ok {
+                        .items = rr.items
+                        .today = rr.today
+                        .load_err = ""
+                        } else {
+                        .items = []
+                        .today = ""
+                        .load_err = rr.err_code
+                        }
+                        var llr LinksResult = list_links()
+                        if llr.ok {
+                        .links = llr.links
+                        }
+                        .n_total = .items.len()
+                        .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                        .board_rows = build_board(.items, .scope, .today)
+                        .n_todo = 0
+                        .n_doing = 0
+                        .n_review = 0
+                        .n_done = 0
+                        for b in .board_rows {
+                        if b.col == "todo" {
+                        .n_todo = .n_todo + 1
+                        } else if b.col == "doing" {
+                        .n_doing = .n_doing + 1
+                        } else if b.col == "review" {
+                        .n_review = .n_review + 1
+                        } else {
+                        .n_done = .n_done + 1
+                        }
+                        }
+                        .n_next = .n_todo + .n_doing + .n_review
+                        .list_rows = build_list(.items, .scope, .today)
+                    } else {
+                        // 失败保留编辑态与文本，可重试
+                        .action_err = r.err_code
+                    }
+                }
+            }
+        }
+
+        .AskDelete -> {
+            .confirm_delete = true
+        }
+
+        .CancelDelete -> {
+            .confirm_delete = false
+        }
+
+        .DeleteSelected -> {
+            if .selected_id > 0 {
+                var r MutationResult = delete_item(.selected_id)
+                if r.ok {
+                    .confirm_delete = false
+                    .edit_open = false
+                    .selected_id = 0
+                    .action_err = ""
+                    var rr ItemsResult = list_items()
+                    if rr.ok {
+                    .items = rr.items
+                    .today = rr.today
+                    .load_err = ""
+                    } else {
+                    .items = []
+                    .today = ""
+                    .load_err = rr.err_code
+                    }
+                    var llr LinksResult = list_links()
+                    if llr.ok {
+                    .links = llr.links
+                    }
+                    .n_total = .items.len()
+                    .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                    .board_rows = build_board(.items, .scope, .today)
+                    .n_todo = 0
+                    .n_doing = 0
+                    .n_review = 0
+                    .n_done = 0
+                    for b in .board_rows {
+                    if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                    } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                    } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                    } else {
+                    .n_done = .n_done + 1
+                    }
+                    }
+                    .n_next = .n_todo + .n_doing + .n_review
+                    .list_rows = build_list(.items, .scope, .today)
+                } else {
+                    .action_err = r.err_code
+                }
+            }
+        }
+
+        // 看板换列：落到目标列尾。目标位按「全量工作项」计数（board_rows 受
+        // 当前范围过滤，用它计数会算错列内位置）。
+        .MoveItem(id, status) -> {
+            var target int = 0
+            for it in .items {
+                if it.status == status {
+                    if it.id != id {
+                        target = target + 1
+                    }
+                }
+            }
+            var r ItemResult = move_item(id, status, target)
+            if r.ok {
+                .action_err = ""
+                var rr ItemsResult = list_items()
+                if rr.ok {
+                .items = rr.items
+                .today = rr.today
+                .load_err = ""
+                } else {
+                .items = []
+                .today = ""
+                .load_err = rr.err_code
+                }
+                var llr LinksResult = list_links()
+                if llr.ok {
+                .links = llr.links
+                }
+                .n_total = .items.len()
+                .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                .board_rows = build_board(.items, .scope, .today)
+                .n_todo = 0
+                .n_doing = 0
+                .n_review = 0
+                .n_done = 0
+                for b in .board_rows {
+                if b.col == "todo" {
+                .n_todo = .n_todo + 1
+                } else if b.col == "doing" {
+                .n_doing = .n_doing + 1
+                } else if b.col == "review" {
+                .n_review = .n_review + 1
+                } else {
+                .n_done = .n_done + 1
+                }
+                }
+                .n_next = .n_todo + .n_doing + .n_review
+                .list_rows = build_list(.items, .scope, .today)
+            } else {
+                .action_err = r.err_code
+            }
+            .selected_id = id
+        }
+
+        // 同列上移/下移一位（用户可见序）
+        // 同列上移/下移一位：置位用列内序号（pos），不是全局行号
+        .ShiftItem(id, delta) -> {
+            var pos int = -1
+            var status str = ""
+            for b in .board_rows {
+                if b.id == id {
+                    pos = b.pos
+                    status = b.col
+                }
+            }
+            // 换列接口把 id 从列内列表移除后按目标位插入：上移 = pos-1，下移 = pos+1
+            if status != "" {
+                var target int = pos + delta
+                if target < 0 {
+                    target = 0
+                }
+                var r ItemResult = move_item(id, status, target)
+                if r.ok {
+                    .action_err = ""
+                    var rr ItemsResult = list_items()
+                    if rr.ok {
+                    .items = rr.items
+                    .today = rr.today
+                    .load_err = ""
+                    } else {
+                    .items = []
+                    .today = ""
+                    .load_err = rr.err_code
+                    }
+                    var llr LinksResult = list_links()
+                    if llr.ok {
+                    .links = llr.links
+                    }
+                    .n_total = .items.len()
+                    .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                    .board_rows = build_board(.items, .scope, .today)
+                    .n_todo = 0
+                    .n_doing = 0
+                    .n_review = 0
+                    .n_done = 0
+                    for b in .board_rows {
+                    if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                    } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                    } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                    } else {
+                    .n_done = .n_done + 1
+                    }
+                    }
+                    .n_next = .n_todo + .n_doing + .n_review
+                    .list_rows = build_list(.items, .scope, .today)
+                } else {
+                    .action_err = r.err_code
+                }
+                .selected_id = id
+            }
+        }
+
+        .AddDepends(other) -> {
+            if .selected_id > 0 {
+                var r LinkResult = create_link(.selected_id, other, "depends")
+                if r.ok {
+                    .action_err = ""
+                    var rr ItemsResult = list_items()
+                    if rr.ok {
+                    .items = rr.items
+                    .today = rr.today
+                    .load_err = ""
+                    } else {
+                    .items = []
+                    .today = ""
+                    .load_err = rr.err_code
+                    }
+                    var llr LinksResult = list_links()
+                    if llr.ok {
+                    .links = llr.links
+                    }
+                    .n_total = .items.len()
+                    .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                    .board_rows = build_board(.items, .scope, .today)
+                    .n_todo = 0
+                    .n_doing = 0
+                    .n_review = 0
+                    .n_done = 0
+                    for b in .board_rows {
+                    if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                    } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                    } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                    } else {
+                    .n_done = .n_done + 1
+                    }
+                    }
+                    .n_next = .n_todo + .n_doing + .n_review
+                    .list_rows = build_list(.items, .scope, .today)
+                } else {
+                    .action_err = r.err_code
+                }
+            }
+        }
+
+        .AddContributes(other) -> {
+            if .selected_id > 0 {
+                var r LinkResult = create_link(.selected_id, other, "contributes")
+                if r.ok {
+                    .action_err = ""
+                    var rr ItemsResult = list_items()
+                    if rr.ok {
+                    .items = rr.items
+                    .today = rr.today
+                    .load_err = ""
+                    } else {
+                    .items = []
+                    .today = ""
+                    .load_err = rr.err_code
+                    }
+                    var llr LinksResult = list_links()
+                    if llr.ok {
+                    .links = llr.links
+                    }
+                    .n_total = .items.len()
+                    .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                    .board_rows = build_board(.items, .scope, .today)
+                    .n_todo = 0
+                    .n_doing = 0
+                    .n_review = 0
+                    .n_done = 0
+                    for b in .board_rows {
+                    if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                    } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                    } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                    } else {
+                    .n_done = .n_done + 1
+                    }
+                    }
+                    .n_next = .n_todo + .n_doing + .n_review
+                    .list_rows = build_list(.items, .scope, .today)
+                } else {
+                    .action_err = r.err_code
+                }
+            }
+        }
+
+        .RemoveLink(lid) -> {
+            var r MutationResult = delete_link(lid)
+            if r.ok {
+                .action_err = ""
+                var rr ItemsResult = list_items()
+                if rr.ok {
+                .items = rr.items
+                .today = rr.today
+                .load_err = ""
+                } else {
+                .items = []
+                .today = ""
+                .load_err = rr.err_code
+                }
+                var llr LinksResult = list_links()
+                if llr.ok {
+                .links = llr.links
+                }
+                .n_total = .items.len()
+                .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+                .board_rows = build_board(.items, .scope, .today)
+                .n_todo = 0
+                .n_doing = 0
+                .n_review = 0
+                .n_done = 0
+                for b in .board_rows {
+                if b.col == "todo" {
+                .n_todo = .n_todo + 1
+                } else if b.col == "doing" {
+                .n_doing = .n_doing + 1
+                } else if b.col == "review" {
+                .n_review = .n_review + 1
+                } else {
+                .n_done = .n_done + 1
+                }
+                }
+                .n_next = .n_todo + .n_doing + .n_review
+                .list_rows = build_list(.items, .scope, .today)
+            } else {
+                .action_err = r.err_code
+            }
+        }
+
+        .DismissErr -> {
+            .action_err = ""
+        }
+
+        // ── 纯同步工具：只做字段赋值与一次纯函数调用（VM 轨限制见文件头）──
+
+        .Rebuild -> {
+            .n_total = .items.len()
+            .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+            .board_rows = build_board(.items, .scope, .today)
+            .n_next = .n_todo + .n_doing + .n_review
+            .list_rows = build_list(.items, .scope, .today)
+            .sel_empty = true
+            if .selected_id > 0 {
+                for it in .items {
+                    if it.id == .selected_id {
+                        .sel_empty = false
+                        .sel_title = it.title
+                        .sel_kind = kind_label(it.kind)
+                        .sel_status = it.status
+                        .sel_status_label = status_label(it.status)
+                        .sel_due = it.due_date
+                        .sel_path = path_of(.items, it.id)
+                        .sel_parent_title = title_of(.items, it.parent_id)
+                        if .sel_parent_title == "" {
+                            .sel_parent_title = "无（顶层）"
+                        }
+                        var kids int = child_count(.items, it.id)
+                        .sel_child_label = ""
+                        if kids > 0 {
+                            .sel_child_label = f"${kids} 子项"
+                        }
+                        .sel_source = it.source_ref
+                        if .sel_source == "" {
+                            .sel_source = "原生工作项"
+                        }
+                        .sel_dep_label = link_label(.items, .links, it.id, "depends")
+                        .sel_contrib_label = link_label(.items, .links, it.id, "contributes")
+                    }
+                }
+            }
+            if .sel_empty {
+                .sel_title = ""
+                .sel_kind = ""
+                .sel_status = ""
+                .sel_status_label = ""
+                .sel_due = ""
+                .sel_path = ""
+                .sel_parent_title = ""
+                .sel_child_label = ""
+                .sel_dep_label = ""
+                .sel_contrib_label = ""
+                .sel_source = ""
+            }
+        }
+
+        // 列计数（视图不能算；BuildBoard 的 pos 已按列分配）
+        .CountColumns -> {
+            .n_todo = 0
+            .n_doing = 0
+            .n_review = 0
+            .n_done = 0
+            for b in .board_rows {
+                if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                } else {
+                    .n_done = .n_done + 1
+                }
+            }
+        }
+
+
+        // 把存在子项的节点全部标为展开（首屏展示层级）
+        .ExpandAllParents -> {
+            var next []int = []
+            for it in .items {
+                if child_count(.items, it.id) > 0 {
+                    next.push(it.id)
+                }
+            }
+            .expanded = next
+            .n_total = .items.len()
+            .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
+            .board_rows = build_board(.items, .scope, .today)
+            .n_todo = 0
+            .n_doing = 0
+            .n_review = 0
+            .n_done = 0
+            for b in .board_rows {
+                if b.col == "todo" {
+                    .n_todo = .n_todo + 1
+                } else if b.col == "doing" {
+                    .n_doing = .n_doing + 1
+                } else if b.col == "review" {
+                    .n_review = .n_review + 1
+                } else {
+                    .n_done = .n_done + 1
+                }
+            }
+            .n_next = .n_todo + .n_doing + .n_review
+            .list_rows = build_list(.items, .scope, .today)
+        }
+
+        .SelectFirstVisible -> {
+            if .tree_rows.len() > 0 {
+                .selected_id = .tree_rows[0].id
+                .sel_empty = true
+            if .selected_id > 0 {
+                for it in .items {
+                    if it.id == .selected_id {
+                        .sel_empty = false
+                        .sel_title = it.title
+                        .sel_kind = kind_label(it.kind)
+                        .sel_status = it.status
+                        .sel_status_label = status_label(it.status)
+                        .sel_due = it.due_date
+                        .sel_path = path_of(.items, it.id)
+                        .sel_parent_title = title_of(.items, it.parent_id)
+                        if .sel_parent_title == "" {
+                            .sel_parent_title = "无（顶层）"
+                        }
+                        var kids int = child_count(.items, it.id)
+                        .sel_child_label = ""
+                        if kids > 0 {
+                            .sel_child_label = f"${kids} 子项"
+                        }
+                        .sel_source = it.source_ref
+                        if .sel_source == "" {
+                            .sel_source = "原生工作项"
+                        }
+                        .sel_dep_label = link_label(.items, .links, it.id, "depends")
+                        .sel_contrib_label = link_label(.items, .links, it.id, "contributes")
+                    }
+                }
+            }
+            if .sel_empty {
+                .sel_title = ""
+                .sel_kind = ""
+                .sel_status = ""
+                .sel_status_label = ""
+                .sel_due = ""
+                .sel_path = ""
+                .sel_parent_title = ""
+                .sel_child_label = ""
+                .sel_dep_label = ""
+                .sel_contrib_label = ""
+                .sel_source = ""
+            }
+            }
+        }
+
+        .DismissNoop -> {
+            .action_err = .action_err
+        }
+    }
+}

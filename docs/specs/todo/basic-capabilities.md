@@ -2,7 +2,8 @@
 
 状态：本文件为 TODO-001（docs/plans/archived/001-durable-todos.md）SD-01/SD-02 的规范增量，
 随实现交付；合并阶段按 merge 技能固化为 canonical。TODO-002 追加独立运行边界与当前双端
-证据（§5），§1-§4 数据/失败/双端语义保持不变。
+证据（§5），§1-§4 数据/失败/双端语义保持不变。TODO-004 追加 v1→v2 升级与现有操作映射
+（§6），§1-§4 的 `/api/todos` 用户可见语义保持不变（底层改由工作项存储承载）。
 
 ## 1. 用户任务与数据模型（SD-01 / AC-01）
 
@@ -87,3 +88,20 @@ Vue 与 VM 两端从实际 UI 完成 创建→编辑→完成→重开，回读�
   间歇退出观察（旁观实例一次，库字节不变、门无任何命中它的终止操作）；键盘 Enter
   路由到焦点 input 声明（主输入框）而不触发编辑行 onenter——再编辑经行内真实 ✓
   按钮提交（真实 UI 输入链）。
+
+## 6. v1 升级与现有操作映射（TODO-004 SD-02 追加）
+
+- §1-§4 的 `/api/todos` 端点路径、方法、请求/响应形状与错误码全部保持不变；
+  数据来源改为同一 SQLite 库中的原生工作项（`kind='action'`）：
+  `text ↔ title`、`done ↔ status == "done"`。现有调用方无需任何改动。
+- 首启旧库（`meta.schema_v=1`）执行一次性可重试升级：先 `VACUUM INTO
+  todos.db.v1.bak` 生成并校验原件快照，再在单事务内建 v2 表、逐条迁移
+  `todos(id, text, done)` 为 `work_items`（`sort_order = id` 保住旧列表顺序）、
+  保留 `next_id` 水位、写 `schema_v=2` 并删除 `todos`。任一步失败回滚并返回
+  `upgrade_failed`，主库字节保持升级前状态，重开即重试；成功前快照不删除。
+- 升级后旧 ID、原文（中文/引号/换行）与完成状态原样保留，重开无重复，新建
+  不复用旧 ID。完整规则见 [work-items.md](work-items.md) §6。
+- `remove_completed` 只清除 `kind='action'` 且 `status='done'` 的项，不触碰
+  目标/路线图/里程碑/Plan/Phase 类型的已完成工作项。
+- 陌生结构继续拒写且零写入：`schema_v` 非 `1`/`2`、v2 缺表、或含白名单之外的
+  用户表 → `schema_unsupported`（文件字节不动）；损坏仍按 §3 的备份恢复契约处置。

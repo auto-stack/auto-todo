@@ -1,10 +1,12 @@
-// back/db.at — Todo 数据入口（TODO-001）。
+// back/db.at — AutoTodo 数据入口。
 // 类型化门面：repository.at 全部 I/O 为 JSON 字符串（SQLite 单写者可靠存储，
 // 能力依据 docs/plans/evidence/001/capability-decision.md）；本模块经 json.get/
-// as_* 访问器解析并构造 api 类型视图。旧内存实现（含四条演示种子）已退役——
-// 运行时绝无种子。
+// as_* 访问器解析并构造 api 类型视图。
+//
+// TODO-004：同一份存储承载工作项；/api/todos 保持 kind='action' 兼容视图。
 
-use api: Todo, LoadResult, MutationResult
+use api: Todo, LoadResult, MutationResult, WorkItem, ItemsResult, ItemResult
+use api: ItemLink, LinksResult, LinkResult
 use repository
 use probe
 
@@ -57,7 +59,7 @@ fn mutation_of(js str) MutationResult {
 }
 
 /// 创建任务。失败码：blank_input | storage_unwritable | second_writer |
-/// corrupt | schema_unsupported | fault_injected。
+/// corrupt | schema_unsupported | upgrade_failed | fault_injected。
 pub fn create_todo(text str) MutationResult {
     var rj str = repository.repo_create(text)
     return mutation_of(rj)
@@ -84,6 +86,140 @@ pub fn remove_completed(done bool) MutationResult {
 /// 存储诊断（目录/版本/计数/分配器/备份）。
 pub fn storage_status() str {
     return repository.repo_status()
+}
+
+// ═══════════════════════════════════════════════════════════
+// 工作项
+// ═══════════════════════════════════════════════════════════
+
+fn item_of(js str) WorkItem {
+    var it = json.parse(js)
+    var w WorkItem = WorkItem {
+        id: json.as_int(json.get(it, "id")),
+        kind: json.as_string(json.get(it, "kind")),
+        title: json.as_string(json.get(it, "title")),
+        status: json.as_string(json.get(it, "status")),
+        parent_id: json.as_int(json.get(it, "parent_id")),
+        due_date: json.as_string(json.get(it, "due_date")),
+        sort_order: json.as_int(json.get(it, "sort_order")),
+        source_ref: json.as_string(json.get(it, "source_ref")),
+        notes: json.as_string(json.get(it, "notes")),
+        rev: json.as_int(json.get(it, "rev")),
+    }
+    return w
+}
+
+/// 全量工作项 + 服务端日期/下一 ID。
+pub fn load_items() ItemsResult {
+    var js str = repository.repo_items()
+    var it = json.parse(js)
+    var items []WorkItem = []
+    var arr = json.get(it, "items")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var el = json.get_at(arr, i)
+        var eljs str = json.encode(el)
+        items.push(item_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ItemsResult = ItemsResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        items: items,
+        today: json.as_string(json.get(it, "today")),
+        next_id: json.as_int(json.get(it, "next_id")),
+    }
+    return r
+}
+
+fn item_result_of(js str) ItemResult {
+    var it = json.parse(js)
+    var itemjs str = json.encode(json.get(it, "item"))
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ItemResult = ItemResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        item: item_of(itemjs),
+    }
+    return r
+}
+
+pub fn create_item(kind str, title str, parent_id int, due_date str) ItemResult {
+    var rj str = repository.repo_item_create(kind, title, parent_id, due_date)
+    return item_result_of(rj)
+}
+
+pub fn update_item(id int, title str, status str, due_date str, parent_id int, expected_rev int) ItemResult {
+    var rj str = repository.repo_item_update(id, title, status, due_date, parent_id, expected_rev)
+    return item_result_of(rj)
+}
+
+pub fn move_item(id int, status str, order int) ItemResult {
+    var rj str = repository.repo_item_move(id, status, order)
+    return item_result_of(rj)
+}
+
+/// 删除工作项。复用 MutationResult 形状（todo.id = 被删 ID）。
+pub fn delete_item(id int) MutationResult {
+    var rj str = repository.repo_item_delete(id)
+    return mutation_of(rj)
+}
+
+// ═══════════════════════════════════════════════════════════
+// 关系
+// ═══════════════════════════════════════════════════════════
+
+fn link_of(js str) ItemLink {
+    var it = json.parse(js)
+    var l ItemLink = ItemLink {
+        id: json.as_int(json.get(it, "id")),
+        from_id: json.as_int(json.get(it, "from_id")),
+        to_id: json.as_int(json.get(it, "to_id")),
+        kind: json.as_string(json.get(it, "kind")),
+    }
+    return l
+}
+
+pub fn load_links() LinksResult {
+    var js str = repository.repo_links()
+    var it = json.parse(js)
+    var links []ItemLink = []
+    var arr = json.get(it, "links")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var el = json.get_at(arr, i)
+        var eljs str = json.encode(el)
+        links.push(link_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r LinksResult = LinksResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        links: links,
+    }
+    return r
+}
+
+pub fn create_link(from_id int, to_id int, kind str) LinkResult {
+    var js str = repository.repo_link_add(from_id, to_id, kind)
+    var it = json.parse(js)
+    var linkjs str = json.encode(json.get(it, "link"))
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r LinkResult = LinkResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        link: link_of(linkjs),
+    }
+    return r
+}
+
+pub fn delete_link(id int) MutationResult {
+    var rj str = repository.repo_link_delete(id)
+    return mutation_of(rj)
 }
 
 // ═══════════════════════════════════════════════════════════

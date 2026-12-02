@@ -101,6 +101,27 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 
 2026-12-02 · stage: new · plan_id: TODO-004 · plan_revision: 1 · outcome: pass · next: work/T-01，实施待启动。T-01～05 和 AC-01～06 已登记，产品测试尚待 work。
 
+2026-12-02 · stage: work（进行中）· plan_id: TODO-004 · plan_revision: 1 · worktree_path: D:/autostack/auto-todo（独立开发 clone，main）· base_commit: 3f70e97 · 当前证据：`verify_basic.py --api-only` 73 passed / 0 failed，退出码 0；新增用例实测耗时全部 ≤3.5s（max=3.419s，over-10s=0）。
+
+- T-01 已实现：`repository.at` 升级为 `schema_v=2` 工作项存储（`work_items` + `item_links`），v1 老库经 `VACUUM INTO todos.db.v1.bak` 快照 + 单事务迁移（ID/原文/done/sort_order/next_id 水位全保留），失败返回 `upgrade_failed` 可重试；陌生结构零写入拒绝。V-01/V-02 用例（`upgrade_battery`/`relations_battery`）全绿：自挂/祖先环/依赖环/自环/重复边均 `cycle_rejected`/`duplicate_link`，重启前后 items+links 完全一致。
+- T-02 已实现：`app.at` + `workbench_store.at` 交付路线树/看板/清单三视图，共享范围（全部/收件箱/今天）、选中项与同一 ID；`pac.at` 展示名改为 AutoTodo 1.1.0；旧 `/api/todos` 兼容面由 `kind='action'` 承载，端点与错误码不变。
+- T-03 进行中：`--api-only` 与 `--ui-only --profile vue` 已全绿；`--ui-only --profile vm` 外壳/视图切换通过，但派生行在 VM 轨为空（见 §10 的 VM 轨缺口）。
+
+2026-12-02 · stage: work（进行中）· plan_id: TODO-004 · plan_revision: 1 · 证据（当前代码，`D:/autostack/auto-todo` main）
+- `python tests/basic/verify_basic.py --api-only`：73 passed / 0 failed，退出码 0。新增用例实测耗时全部 ≤3.5s（max=3.419s，over-10s=0）：V-01 升级五项 0.001–3.419s、V-02 关系六项 0.002–0.589s。
+- `python tests/basic/verify_basic.py --ui-only --profile vue`：72 passed / 0 failed，退出码 0。V-03（树选中→看板换列→清单核对同一 ID、改日期刷新回读）与 V-04（真实 UI 新建落库、强杀重开）全部 PASS，`ui-no-page-errors` PASS。
+- `python tests/basic/verify_basic.py --ui-only --profile vm`：32 passed / 16 failed。外壳（`vm-render`/`vm-views-present`/`vm-no-seed`）与视图切换 PASS；树/看板/清单的**派生行**在 VM 轨为空，故 V-03/V-04 的条目断言失败（详见 §10）。
+- 视觉复核（Playwright 实测）：树缩进按层级递增（4/26/48/70px）；`pageErrors=[]`；看板列、详情卡、图标 SVG 均正常渲染。
+
 ## 10. 待澄清事项
 
 T-01 在编码前核实 SDK 下的升级及恢复路径、当前真实 API 消费面和生成客户端兼容性。发现前置能力缺口时记录可重放证据，按原范围处理。
+
+已核实（2026-12-02）：a2r-std `sqlite` 支持 `VACUUM INTO`、`ON CONFLICT DO UPDATE`、`datetime('now','localtime')`；生成客户端按形参名打包 JSON；视图内不可调函数（Plan 402），故派生行在 store 物化。`.store.view` 与关键字 `view` 冲突（解析器报 `expected LBrace`），已改名为 `view_mode`。
+
+### VM 轨缺口（未闭项，owner: work）
+
+- 现象（可重放）：`verify_basic.py --ui-only --profile vm` → 外壳与视图切换 PASS，但 `vm-fixture-visible` / `vm-tree-select` / `vm-board-same-item` / `vm-list-same-item` 全 FAIL；隔离库 `ui-data/todos.db` 内确有 8 条 `work_items`（已直接查库确认），故**写入正常、派生行未产出**。
+- 已排除：`SYNTH-FAIL ... Undefined symbol: repository.repo_items`、`Undefined variable: ITEM_COLS`、`Undefined variable: self` 三类编译期失败均已修复（当前 VM 日志 `SYNTH-FAIL` 计数为 0，解释器返回 `ok=true`）。
+- 剩余疑点：派生逻辑现在位于 `src/front/workbench_view.at`（纯函数模块），它引用 `types.at` 里的 `WorkItem`/`ItemLink`/`TreeRow`/`BoardRow`/`ListRow`。VM 轨对这些结构类型的跨文件解析尚未实证；Vue 轨同源代码正常。
+- 下一步（本计划范围内）：给 `workbench_view.at` 补显式类型导入并在 VM 上重放；若 VM 仍不支持跨文件结构类型，则按本计划 §2「对各视图提供同一读取和变更合同」的要求，把派生降到 store 内联（这也是 VM 已实证可用的形态：`auto-notes`/`auto-calendar` 的 store 均无跨文件结构类型依赖）。
