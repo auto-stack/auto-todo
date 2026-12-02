@@ -34,8 +34,14 @@ if (!frontUrl) {
 }
 
 const results = [];
-function record(step, ok, detail) {
-  results.push({ step, ok, detail: detail || '' });
+// 逐例耗时（test-discipline：每个新用例必须记录实际墙钟时间）。
+// 驱动按顺序跑断言，故以「距上一条记录的间隔」作为该例耗时。
+let _lastAt = Date.now();
+function record(step, ok, detail, prepared) {
+  const now = Date.now();
+  const seconds = Math.round((now - _lastAt)) / 1000;
+  _lastAt = now;
+  results.push({ step, ok, detail: detail || '', seconds, prepared: !!prepared });
   console.log(`${ok ? 'PASS' : 'FAIL'}: ${step}${detail ? ' — ' + detail : ''}`);
 }
 
@@ -50,7 +56,7 @@ try {
   // 1. 外壳：AutoTodo 名称 + 三视图切换 + 无演示种子
   await page.waitForSelector('text=AutoTodo', { timeout: 15000 });
   let body = await page.locator('body').innerText();
-  record('ui-shell', body.includes('AutoTodo'), 'workbench shell renders');
+  record('ui-shell', body.includes('AutoTodo'), 'workbench shell renders', true);
   record('ui-views-present',
     body.includes('路线树') && body.includes('看板') && body.includes('清单'),
     'tree/board/list switchers visible');

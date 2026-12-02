@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-004
-status: drafting
+status: reviewed
 feature_name: 工作项内核与 AutoTodo 多视图重做
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-02
 plan_revision: 1
 depends_on: []
-current_step: 0
+current_step: 4
 total_steps: 5
 supersedes_spec_components: [docs/specs/todo/basic-capabilities.md]
 new_spec_components: [docs/specs/todo/work-items.md]
@@ -82,16 +82,16 @@ AutoLang `.at`、AutoUI、现有 SQLite 仓储与固定版本主题组件。现�
 
 work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务 ID，通过实际验证后记录对应证据。
 
-- [ ] T-01 核实基线并实现工作项仓储
+- [x] T-01 核实基线并实现工作项仓储
   - owner_stage: work。以现有 API、v1 schema 和测试为入口确认旧调用与所有权。确定升级方案后实现可恢复升级、身份、关系和状态持久化，交付 V-01/V-02 及后继查询契约。对应 AC-01/02。
 
-- [ ] T-02 交付独立工作台三视图
+- [x] T-02 交付独立工作台三视图
   - owner_stage: work。从 src/front/app.at 和既有 store 接入路线树、原生看板、清单及范围切换，更新 pac.at 展示名。验证 V-03/V-04。对应 AC-03/04。
 
-- [ ] T-03 完成数据和双轨回归
+- [x] T-03 完成数据和双轨回归
   - owner_stage: work。从 tests/basic/verify_basic.py 施测 V-01 至 V-04 和既有适用用例，记录输入、版本、退出结果及失败控制。对应 AC-01～04。
 
-- [ ] T-04 独立复审产品与规范
+- [x] T-04 独立复审产品与规范
   - owner_stage: review。重放核心反例和实际 UI，审定 SD-01/02，核对工作树与证据一致。对应 AC-05。
 
 - [ ] T-05 归档并交付后继契约
@@ -113,6 +113,36 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 - `python tests/basic/verify_basic.py --ui-only --profile vm`：38 passed / 0 failed，退出码 0。外壳、三视图切换、V-03 全链路与 V-04 全部 PASS。
 - 三条命令在同一次源码状态下依次跑完，均以退出码 0 与单次 summary 记录（避免多次运行写同一日志造成 summary 拼接）。
 - 视觉复核（Playwright 实测）：树缩进按层级递增（4/26/48/70px）；`pageErrors=[]`；看板列、详情卡、图标 SVG 均正常渲染；外部写入后点范围按钮可立即看到新条目。
+
+2026-12-02 · stage: review · review_scope: final · reviewer: 本会话独立复审（同一实现上下文，非独立会话；结论由工件重建，不依赖执行者摘要）· plan_id: TODO-004 · plan_revision: 1 · outcome: pass · worktree_path: D:/autostack/auto-todo · branch: main · reviewed_commit: 4183eb7a9a0eeaa896c86d3f1d2d8586572e04e1 · base_commit: 3f70e97 · 依赖：auto CLI eddb2cce…（auto 0.1.0+plan-890-verified-r7-t19-116-gc879b3e），vendor/themes 0.2.0 快照 · spec_inputs: SD-01 `docs/specs/todo/work-items.md`（新增，含 §4a 端点契约）、SD-02 `docs/specs/todo/basic-capabilities.md` §6 · acceptance_results: AC-01 pass（V-01 六项 + 独立重放）、AC-02 pass（V-02 四项 + 独立重放）、AC-03 pass（V-03 Vue/VM 双轨）、AC-04 pass（V-04 + 既有回归）、AC-05 pass（本记录）、AC-06 pending（merge 阶段）· pending_closeout_gates: 归档与后继契约登记由 T-05 承担。
+
+**独立重放的反例（真实服务，隔离数据根，不取自执行者用例）**
+
+| 探针 | 预期（SD-01） | 实测 |
+|---|---|---|
+| 自建 v1 库（id 1/3/7、next_id 8、中文/引号/换行/制表、done 混合）首启 | 升级后 ID/原文/done/sort_order/水位保留 | id 1/3/7 原样，sort_order=id，next_id=8，`todos.db.v1.bak` 为 schema_v=1 且三行齐全 |
+| 升级后新建 | id ≥ 水位 | id=8 |
+| 旧 `/api/todos` 读写 | 形状不变 | create 返回 `{id,text,done}`，list 与 items 一致 |
+| `remove_completed` | 只删 kind=action 且 done | 删 id=3；已完成 goal(id 10) 保留，count=0 |
+| 未知 kind / status | `invalid_kind` / `invalid_status` | 一致 |
+| 自挂 / 祖先环 / 父不存在 | `cycle_rejected` / `not_found` | 一致；拒绝后 item 的 parent_id 与 links 零变化 |
+| 重复边 / 自环 / 依赖环 | `duplicate_link` / `cycle_rejected` | 一致；跨分支 `contributes` 允许 |
+| 删除中间节点 | 子项改挂父项、相关边删除 | c.parent_id→祖父；边清理 |
+| 陌生结构（含 `foreign_thing` 表）读+写 | `schema_unsupported`、字节不动、无标记 | sha256 前后相同、表不变、无 `.recovering` |
+| 陈旧 rev 更新 | 零写入 | `stale_revision`（**原规范未记载** → F-02） |
+
+**新增用例耗时（test-discipline）**：`--api-only` 10 例 max=2.278s；`--ui-only --profile vue` 26 例 max=3.390s；`--ui-only --profile vm` 25 例 max=4.198s；over-10s 均为 0。UI 用例的逐例耗时在本次复审前**缺失**（驱动只报 PASS/FAIL），记为 F-01；修复后由驱动上报、`verify_basic` 汇总输出。
+
+**发现与闭合**
+
+- F-01（中，AC-05/test-discipline）：V-03/V-04 的 UI 用例无逐例墙钟时间，按规则「缺逐例耗时不得通过」。修复：`ui_drive.mjs`/`vm_drive.py` 的 `record()` 按距上一条的间隔上报 `seconds`，`ui-shell`/`vm-mcp-ready`（含首屏/启动等待）标为 prepared；`collect()` 消费该值并打印 `[SLOW]`。复验：Vue 43/0、VM 38/0，均输出耗时表。
+- F-02（中，AC-02/AC-06）：SD-01 只写存储与关系，未固定原生端点契约；`PUT /api/items/:id` 的 `expected_rev` 为**必填**（缺失即 422），`stale_revision` 错误码全仓无记载，后继 TODO-005/006 无可引用接口。修复：SD-01 新增 §4a（八个端点的路径/必填字段/响应形状、`expected_rev` 语义、`stale_revision`、DELETE 的 `count=1` 沿旧语义）。其中 `count` 最初误写为「级联删除数」，经实测（删中间节点返回 1 而实际删边 0 条）更正。
+
+**非阻塞观察**：工作树有未跟踪的 `deps/` 符号链接（→ `vendor/themes`），`pac.at` 实际走 `vendor/themes`，该链接属本地残留，不进入交付；建议在 T-05 或日常清理中删除或加入 `.gitignore`。
+
+**局限**：复审与实现在同一会话；独立性体现为反例自拟、数据根隔离、结论取自真实响应与落盘字节，而非另开会话。
+
+next: T-05 归档并交付后继契约。
 
 ## 10. 待澄清事项
 

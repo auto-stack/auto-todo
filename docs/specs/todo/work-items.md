@@ -55,6 +55,30 @@
 - 失败（`load_err` / `action_err`）原样呈现 `err_code`，绝不假报成功；失败保留
   未提交的标题/日期输入，可重试。
 
+## 4a. 原生端点契约（SD-01 / AC-02、AC-03）
+
+后继看板迁移（TODO-005）与 FeaturePack（TODO-006）直接从这些端点消费，故在此固定。
+所有响应为 JSON；失败仍返回 `ok=false` 与 `err_code`，不抛非 2xx 之外的自定义语义。
+
+| 方法 | 路径 | 请求体字段（全部必填，除非注明） | 响应 |
+|---|---|---|---|
+| GET | `/api/items` | — | `ItemsResult{ok, err_code, err_detail, items[], today, next_id}` |
+| POST | `/api/items` | `kind`, `title`, `parent_id`, `due_date`（`source_ref` 可省） | `ItemResult{ok, err_code, err_detail, item}` |
+| PUT | `/api/items/:id` | `title`, `status`, `due_date`, `parent_id`, `expected_rev` | `ItemResult` |
+| PUT | `/api/items/:id/move` | `status`, `order`（目标列内可见序号） | `ItemResult` |
+| DELETE | `/api/items/:id` | — | `MutationResult{ok, err_code, err_detail, todo, count}`（成功时 `count=1`，沿 `/api/todos` 的既有语义） |
+| GET | `/api/links` | — | `LinksResult{ok, err_code, err_detail, links[]}` |
+| POST | `/api/links` | `from_id`, `to_id`, `kind ∈ depends|contributes` | `LinkResult{ok, err_code, err_detail, link}` |
+| DELETE | `/api/links/:id` | — | `MutationResult` |
+
+- **`expected_rev` 必填**（0 = 不做并发校验；> 0 时与当前 `rev` 比较）。
+  版本不符返回 `stale_revision` 且零写入——这是乐观并发控制，不是错误重试。
+  客户端拿到的 `item.rev` 即下次可用的期望值。
+- 未知 `kind`/`status`/链接 `kind` 分别返回 `invalid_kind` / `invalid_status`；
+  关系写入的完整错误码见 §2 上表。
+- 删除返回的 `count` 沿用 `/api/todos` 的既有形状（成功 = 1），不表达级联数量；
+  调用方若需确认级联结果，重新 `GET /api/items` 与 `GET /api/links`。
+
 ## 5. 与 `/api/todos` 的兼容面（SD-01 / AC-01、AC-04）
 
 - `/api/todos` 全部端点路径、方法、请求形状与 `LoadResult`/`MutationResult`

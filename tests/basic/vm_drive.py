@@ -25,9 +25,17 @@ except ImportError:
 
 results = []
 
+# 逐例耗时（test-discipline：每个新用例必须记录实际墙钟时间）。
+# 驱动按顺序跑断言，故以「距上一条记录的间隔」作为该例耗时。
+_last_at = [time.time()]
 
-def record(step, ok, detail=""):
-    results.append({"step": step, "ok": bool(ok), "detail": detail})
+
+def record(step, ok, detail="", prepared=False):
+    now = time.time()
+    seconds = round(now - _last_at[0], 3)
+    _last_at[0] = now
+    results.append({"step": step, "ok": bool(ok), "detail": detail,
+                    "seconds": seconds, "prepared": prepared})
     print(("PASS" if ok else "FAIL") + ": " + step + ((" — " + detail) if detail else ""), flush=True)
 
 
@@ -97,7 +105,7 @@ def main():
             break
         except Exception:
             time.sleep(2)
-    record("vm-mcp-ready", up, url)
+    record("vm-mcp-ready", up, url, prepared=True)
     if not up:
         print("SUMMARY " + json.dumps({"results": results}))
         sys.exit(1)

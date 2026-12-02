@@ -1200,7 +1200,22 @@ def ui_battery(cli, workdir, profile):
                 name = st["step"]
                 if not name.startswith("ui-"):
                     name = "ui-" + name
-                record(name, st["ok"], st.get("detail", ""))
+                # 驱动侧测得的逐例耗时（秒）；缺省则退回本端记录
+                secs = st.get("seconds")
+                if isinstance(secs, (int, float)):
+                    prepared = bool(st.get("prepared"))
+                    timings.append({"step": name, "seconds": round(float(secs), 3),
+                                    "prepared": prepared})
+                    elapsed = round(float(secs), 3)
+                    slow = " [SLOW %.3fs]" % elapsed if elapsed > 10.0 and not prepared else ""
+                    results.append({"step": name, "ok": bool(st["ok"]),
+                                    "detail": st.get("detail", ""),
+                                    "seconds": elapsed, "prepared": prepared})
+                    print(("PASS" if st["ok"] else "FAIL") + ": " + name +
+                          ((" — " + st.get("detail", "")) if st.get("detail") else "") +
+                          slow, flush=True)
+                else:
+                    record(name, st["ok"], st.get("detail", ""))
             return True
 
         # ── Fixture: a real route tree + the cross-view item (V-03) ──
