@@ -165,6 +165,8 @@ next: T-05 归档并交付后继契约（已完成，见下方 merge 记录）�
   批量回归到期检查：计划号 004 非 10 的倍数，亦无新完成的具名里程碑，不触发 regress 批次。
   遗留（非阻塞）：仓根未跟踪符号链接 `deps/`（→ vendor/themes）为本地残留，无源码引用，未纳入交付；README 中既有的 `../auto-os/docs/plans/054-…` 链接在当前检出下不解析，属本计划之前的状态，未改动。
 
+- 归档后 AC-04 补证（2026-12-02，main @a3ca675）：`auto-os/apps.manifest` 中 `"013-todo"` 恰出现 1 次，无 TodoMVC/TodoMVC 条目；`pac.at` 为 `title: "AutoTodo"`、`version: "1.1.0"`；产品前端源仅 `app.at` / `types.at` / `workbench_store.at` / `workbench_view.at`（旧 TodoMVC 的 `todo_store.at`、`todo_list.at` 已不在产品树）。该检查为源码/清单巡检，未写成自动化用例。
+
 ## 10. 待澄清事项
 
 T-01 在编码前核实 SDK 下的升级及恢复路径、当前真实 API 消费面和生成客户端兼容性。发现前置能力缺口时记录可重放证据，按原范围处理。
