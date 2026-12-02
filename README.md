@@ -5,7 +5,7 @@ AutoTodo 工作台，使用 AutoLang / AutoUI 开发的独立应用：路线树�
 见 [产品设计与界面图](docs/design/01-autotodo-work-items.md)和 [产品路线图](docs/roadmap-v0.6.md)。
 通用 TodoMVC 教学示例见 [AutoUI Demo](../auto-ui/examples/ui/013-todo/README.md)。
 
-更新：2026-12-02。[TODO-004](docs/plans/004-work-items-and-multi-view.md) 已实施：
+更新：2026-12-02。[TODO-004](docs/plans/archived/004-work-items-and-multi-view.md) 已交付并归档：
 原生工作项存储（`schema_v=2`）+ v1 老库可恢复升级 + 三视图工作台。现行规范见
 [work-items.md](docs/specs/todo/work-items.md)（工作项内核与多视图）与
 [basic-capabilities.md](docs/specs/todo/basic-capabilities.md)（兼容面与升级映射）。

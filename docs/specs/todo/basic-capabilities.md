@@ -1,7 +1,7 @@
 # Spec：todo 基本能力（待办任务持久化与重启恢复）
 
-状态：本文件为 TODO-001（docs/plans/archived/001-durable-todos.md）SD-01/SD-02 的规范增量，
-随实现交付；合并阶段按 merge 技能固化为 canonical。TODO-002 追加独立运行边界与当前双端
+状态：canonical。源自 TODO-001（docs/plans/archived/001-durable-todos.md）SD-01/SD-02，
+经 TODO-002、TODO-004 增量后于 2026-12-02 固化。TODO-002 追加独立运行边界与当前双端
 证据（§5），§1-§4 数据/失败/双端语义保持不变。TODO-004 追加 v1→v2 升级与现有操作映射
 （§6），§1-§4 的 `/api/todos` 用户可见语义保持不变（底层改由工作项存储承载）。
 

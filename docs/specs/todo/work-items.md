@@ -1,7 +1,7 @@
 # Spec：todo 工作项内核与多视图（TODO-004 SD-01 新增）
 
-状态：本文件为 TODO-004（docs/plans/004-work-items-and-multi-view.md）SD-01 的
-规范增量，随实现交付；合并阶段按 merge 技能固化为 canonical。现行
+状态：canonical。TODO-004 SD-01 于 2026-12-02 交付并归档（[docs/plans/archived/004-work-items-and-multi-view.md](../../plans/archived/004-work-items-and-multi-view.md)）；
+§4a 原生端点契约供 TODO-005/006 直接消费。现行
 [basic-capabilities.md](basic-capabilities.md) 的 `/api/todos` 语义由 §5 兼容面
 继续保证；本文只新增原生工作项能力与多视图共用身份规则。
 

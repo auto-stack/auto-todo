@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-004
-status: reviewed
+status: archived
 feature_name: 工作项内核与 AutoTodo 多视图重做
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-02
 plan_revision: 1
 depends_on: []
-current_step: 4
+current_step: 5
 total_steps: 5
 supersedes_spec_components: [docs/specs/todo/basic-capabilities.md]
 new_spec_components: [docs/specs/todo/work-items.md]
@@ -19,13 +19,13 @@ affects: [src/back, src/front, pac.at, tests/basic]
 
 ## 0. 变更摘要
 
-将独立产品的 TodoMVC 外观升级为 AutoTodo 工作台，交付原生工作项存储与路线树、看板、清单。以[产品设计](../design/01-autotodo-work-items.md)和[路线图](../roadmap-v0.6.md)为目标。
+将独立产品的 TodoMVC 外观升级为 AutoTodo 工作台，交付原生工作项存储与路线树、看板、清单。以[产品设计](../../design/01-autotodo-work-items.md)和[路线图](../../roadmap-v0.6.md)为目标。
 
 ## 1. 目标
 
 1. 旧用户升级后能看到全部待办、完成状态和稳定身份，能够继续编辑或完成。
 2. 同一范围内可切换路线树、原生看板和清单，并定位同一工作项。
-3. TodoMVC 通用教学体验由 [AutoUI Demo](../../../auto-ui/examples/ui/013-todo/README.md)承载。首批以 Windows 本地 Vue/VM 双轨验收，后续工作由 [TODO-005](005-kanban-board-migration.md)、[TODO-006](006-work-items-featurepack.md)及 OS 装配计划分步承担。
+3. TodoMVC 通用教学体验由 [AutoUI Demo](../../../../auto-ui/examples/ui/013-todo/README.md)承载。首批以 Windows 本地 Vue/VM 双轨验收，后续工作由 [TODO-005](../005-kanban-board-migration.md)、[TODO-006](../006-work-items-featurepack.md)及 OS 装配计划分步承担。
 
 ## 2. 架构方案
 
@@ -41,13 +41,13 @@ AutoLang `.at`、AutoUI、现有 SQLite 仓储与固定版本主题组件。现�
 
 2026-12-02 用户确认多视图重做、两类看板迁移、FeaturePack 与退役的产品方向。本轮授权为设计、图稿入仓和登记首批计划，后续实施在各 Plan 的 work 阶段启动。
 
-取材基线为 `auto-todo@0510e05`、AutoOS `f772a08`。现行 [基础规范](../specs/todo/basic-capabilities.md)记录 `todos(id, text, done)` 与 `meta.schema_v=1`、单调分配、恢复和故障注入。`src/front/app.at`、`todo_list.at` 与 `todo_store.at` 是现有产品入口，`tests/basic/verify_basic.py` 驱动旧持久化及两条 UI 路。`pac.at` 仍使用旧展示名。当前 Windows 桌面组合稳定 ID 见 [AutoOS 登记](../../../auto-os/apps.manifest)。
+取材基线为 `auto-todo@0510e05`、AutoOS `f772a08`。现行 [基础规范](../../specs/todo/basic-capabilities.md)记录 `todos(id, text, done)` 与 `meta.schema_v=1`、单调分配、恢复和故障注入。`src/front/app.at`、`todo_list.at` 与 `todo_store.at` 是现有产品入口，`tests/basic/verify_basic.py` 驱动旧持久化及两条 UI 路。`pac.at` 仍使用旧展示名。当前 Windows 桌面组合稳定 ID 见 [AutoOS 登记](../../../../auto-os/apps.manifest)。
 
 ## 5. 详细设计
 
-- 按[产品设计 §2](../design/01-autotodo-work-items.md#2-工作项与关系)落地原生工作项、主要父关系、依赖及贡献关系。原生记录的 ID 与用户可见深链接独立于视图、排序和存储布局。完成和验收状态按条目类型呈现。
+- 按[产品设计 §2](../../design/01-autotodo-work-items.md#2-工作项与关系)落地原生工作项、主要父关系、依赖及贡献关系。原生记录的 ID 与用户可见深链接独立于视图、排序和存储布局。完成和验收状态按条目类型呈现。
 - 为已知 v1 库建立可重试升级路径。映射所有旧 ID、原文内容与 done，保留下一 ID 水位。成功前保留可用于恢复的原件快照，任何失败给出可辨的诊断并保证可以重新打开或恢复。陌生 schema 继续拒写。保留现有调用行为，若旧 API 仍有调用方，从同一份存储提供兼容路径。
-- 工作台包含收件箱、今天及范围视图，树能下钻，原生看板能显示并调整行动项状态和顺序，清单能安排日期与完成。重切视图或重启可回读已确认的任务变更。优化后的交互以[四张概念图](../design/01-autotodo-work-items.md#3-多视图工作台)为视觉参考。
+- 工作台包含收件箱、今天及范围视图，树能下钻，原生看板能显示并调整行动项状态和顺序，清单能安排日期与完成。重切视图或重启可回读已确认的任务变更。优化后的交互以[四张概念图](../../design/01-autotodo-work-items.md#3-多视图工作台)为视觉参考。
 
 ### 规范增量
 
@@ -94,7 +94,7 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 - [x] T-04 独立复审产品与规范
   - owner_stage: review。重放核心反例和实际 UI，审定 SD-01/02，核对工作树与证据一致。对应 AC-05。
 
-- [ ] T-05 归档并交付后继契约
+- [x] T-05 归档并交付后继契约
   - owner_stage: merge。记录已审交付提交、规范与迁移回执，按 app 规约交付后继。对应 AC-06。
 
 ## 9. 复审记录
@@ -142,7 +142,22 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 
 **局限**：复审与实现在同一会话；独立性体现为反例自拟、数据根隔离、结论取自真实响应与落盘字节，而非另开会话。
 
-next: T-05 归档并交付后继契约。
+next: T-05 归档并交付后继契约（已完成，见下方 merge 记录）。
+
+- stage:merge | checkpoint:prepared | plan_id:TODO-004 | plan_revision:1 | reviewed_commit:4183eb7a9a0eeaa896c86d3f1d2d8586572e04e1 · 复审修复提交 bf0937e5f36a1144938aa1446580a7ef22131eb6 | delivery_commit:bf0937e5f36a1144938aa1446580a7ef22131eb6
+  reviewed_commit 之上只有一处后代提交 bf0937e，差异限于测试计时上报（ui_drive.mjs / vm_drive.py / verify_basic.collect）与 SD-01 §4a 规范文本，产品源码与依赖未变。该后代已在同一树重验受影响标准：`--ui-only --profile vue` 43/0（26 例 max 3.390s）、`--ui-only --profile vm` 38/0（25 例 max 4.198s）；交付提示另跑 `--api-only` 73/0（10 例 max 2.114s），over-10s 均为 0。故 bf0937e 即 delivery_commit。
+  规范目标：`docs/specs/todo/work-items.md`（新增，SD-01）sha256 9e63344ea421ce28a7cbac914a89cac1bd52854109afd046e83677f90cb4eaeb；`docs/specs/todo/basic-capabilities.md`（§6 修改，SD-02）sha256 690f0d4c498c1925b25e153668ed0cf1f29d89f5f1247a5e839780ba797a51d0。
+
+- stage:merge | checkpoint:landed | outcome:pass
+  本计划的实施、复审、合并在同一独立 clone 的 main 上顺序进行（§2 约定），无开发分支或 worktree：main 提示 = delivery_commit bf0937e，线性 3f70e97 → b8d27c2 → 4183eb7 → bf0937e，无 merge commit。落地后冒烟即上列三轨结果。
+  `wt-guard.ps1` 报 357 个重解析点，全部位于 git 忽略的 `gen/front/vue/node_modules`（pnpm 符号链接场）与未跟踪残留 `deps/`；无 worktree 需移除，故该闸门「防误删 worktree」的用途在此不适用，不声称 clean。
+
+- stage:merge | checkpoint:canonical_verified | outcome:pass
+  两个规范文件在 delivery_commit 上为复审过的内容；合并时仅把两文件的状态行改为 canonical（并修正指向归档路径的相对链接），规则正文未动，最终哈希见 prepared；SD-01 §1–§6 + §4a 与 §2/§3/§6 实现逐条对照（复审反例表见上）。SD-02 §6 与 `/api/todos` 实测形状一致。无 docs/specs/ 之外的知识落点，未写任何 legacy ledger 或索引。
+
+- stage:merge | checkpoint:archived | outcome:pass | completion_kind:delivered | archive:docs/plans/archived/004-work-items-and-multi-view.md
+  `git mv` 自 docs/plans/ 归档，status=archived，T-01～T-05 5/5 打勾，current_step=5/5。归档后相对链接整体上移一级并逐个解析通过（设计稿、路线图、TODO-005/006、两份规范、AutoUI 示例、AutoOS 清单）；README、路线图、SD-01 的指向改为归档路径。AC-06「最终规范、归档、交付提交、后继计划所需稳定接口」对应：规范 = SD-01/SD-02（canonical 状态行已固化），交付提交 = bf0937e，后继接口 = SD-01 §4a。
+  交付后继：TODO-005（看板迁移）与 TODO-006（FeaturePack）消费 `/api/items`、`/api/links` 与 §4a 的 `expected_rev`/`stale_revision` 契约；AutoOS 装配仍按 §2 留待后续计划，本计划不触碰 `apps.manifest`（`013-todo` 标识不变）。
 
 ## 10. 待澄清事项
 
