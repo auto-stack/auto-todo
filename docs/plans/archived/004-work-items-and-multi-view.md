@@ -159,6 +159,12 @@ next: T-05 归档并交付后继契约（已完成，见下方 merge 记录）�
   `git mv` 自 docs/plans/ 归档，status=archived，T-01～T-05 5/5 打勾，current_step=5/5。归档后相对链接整体上移一级并逐个解析通过（设计稿、路线图、TODO-005/006、两份规范、AutoUI 示例、AutoOS 清单）；README、路线图、SD-01 的指向改为归档路径。AC-06「最终规范、归档、交付提交、后继计划所需稳定接口」对应：规范 = SD-01/SD-02（canonical 状态行已固化），交付提交 = bf0937e，后继接口 = SD-01 §4a。
   交付后继：TODO-005（看板迁移）与 TODO-006（FeaturePack）消费 `/api/items`、`/api/links` 与 §4a 的 `expected_rev`/`stale_revision` 契约；AutoOS 装配仍按 §2 留待后续计划，本计划不触碰 `apps.manifest`（`013-todo` 标识不变）。
 
+- stage:merge | checkpoint:cleaned | outcome:pass | delivery_commit:bf0937e5f36a1144938aa1446580a7ef22131eb6 | archive_commit:02738e5d1ff51e2007fbfee5d11b647887980e4d
+  无开发 worktree 或临时分支需移除（全程在独立 clone 的 main 上），`git worktree list` 仅主检出；无构建中间件可回收。暂存区 `D:/autostack/plan-artifacts/plan-004/todo-004/`（2 个日志，已被本记录的数字取代）在折叠后删除，空根目录一并移除；仓内 git 忽略的探针目录（tmp/rv4*、tmp/probe、tmp/shot）与 OS 临时目录已清理。无具名未解决持有。
+  部署观察（落地 ≠ 部署）：本计划未触发任何 release 构建或桌面快捷方式重装；三轨回归用的是 `rust-workspace/` 下的 debug 后端与 Vite dev server。已安装的独立可执行件/桌面入口仍为旧版本，若要在生产面使用 v1→v2 升级，需按标准 SDK 重建后另行验证，不在本计划范围。
+  批量回归到期检查：计划号 004 非 10 的倍数，亦无新完成的具名里程碑，不触发 regress 批次。
+  遗留（非阻塞）：仓根未跟踪符号链接 `deps/`（→ vendor/themes）为本地残留，无源码引用，未纳入交付；README 中既有的 `../auto-os/docs/plans/054-…` 链接在当前检出下不解析，属本计划之前的状态，未改动。
+
 ## 10. 待澄清事项
 
 T-01 在编码前核实 SDK 下的升级及恢复路径、当前真实 API 消费面和生成客户端兼容性。发现前置能力缺口时记录可重放证据，按原范围处理。
