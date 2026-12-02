@@ -105,13 +105,14 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 
 - T-01 已实现：`repository.at` 升级为 `schema_v=2` 工作项存储（`work_items` + `item_links`），v1 老库经 `VACUUM INTO todos.db.v1.bak` 快照 + 单事务迁移（ID/原文/done/sort_order/next_id 水位全保留），失败返回 `upgrade_failed` 可重试；陌生结构零写入拒绝。V-01/V-02 用例（`upgrade_battery`/`relations_battery`）全绿：自挂/祖先环/依赖环/自环/重复边均 `cycle_rejected`/`duplicate_link`，重启前后 items+links 完全一致。
 - T-02 已实现：`app.at` + `workbench_store.at` 交付路线树/看板/清单三视图，共享范围（全部/收件箱/今天）、选中项与同一 ID；`pac.at` 展示名改为 AutoTodo 1.1.0；旧 `/api/todos` 兼容面由 `kind='action'` 承载，端点与错误码不变。
-- T-03 进行中：`--api-only` 与 `--ui-only --profile vue` 已全绿；`--ui-only --profile vm` 外壳/视图切换通过，但派生行在 VM 轨为空（见 §10 的 VM 轨缺口）。
+- T-03 完成：`--api-only` 73 passed / 0 failed；`--ui-only --profile vue` 与 `--ui-only --profile vm` 均 0 failed（VM 缺口根因为 `SetScope` 不重取，已修复并复验，见 §10）。收官阶段另修复两处 Vue 转译器约束导致的运行期错误（形参名撞 store 字段、同一模块多行 `use`），见 §10。
 
 2026-12-02 · stage: work（进行中）· plan_id: TODO-004 · plan_revision: 1 · 证据（当前代码，`D:/autostack/auto-todo` main）
-- `python tests/basic/verify_basic.py --api-only`：73 passed / 0 failed，退出码 0。新增用例实测耗时全部 ≤3.5s（max=3.419s，over-10s=0）：V-01 升级五项 0.001–3.419s、V-02 关系六项 0.002–0.589s。
-- `python tests/basic/verify_basic.py --ui-only --profile vue`：72 passed / 0 failed，退出码 0。V-03（树选中→看板换列→清单核对同一 ID、改日期刷新回读）与 V-04（真实 UI 新建落库、强杀重开）全部 PASS，`ui-no-page-errors` PASS。
-- `python tests/basic/verify_basic.py --ui-only --profile vm`：32 passed / 16 failed。外壳（`vm-render`/`vm-views-present`/`vm-no-seed`）与视图切换 PASS；树/看板/清单的**派生行**在 VM 轨为空，故 V-03/V-04 的条目断言失败（详见 §10）。
-- 视觉复核（Playwright 实测）：树缩进按层级递增（4/26/48/70px）；`pageErrors=[]`；看板列、详情卡、图标 SVG 均正常渲染。
+- `python tests/basic/verify_basic.py --api-only`：73 passed / 0 failed，退出码 0。新增用例实测耗时全部 ≤3.5s（max=2.278s，over-10s=0）：V-01 升级六项、V-02 关系四项均在毫秒级。
+- `python tests/basic/verify_basic.py --ui-only --profile vue`：72 passed / 0 failed，退出码 0。V-03（树选中→详情→看板换列→树内即时显示本地化状态→清单核对同一 ID、改日期刷新回读）与 V-04（真实 UI 新建落库、强杀重开）全部 PASS，`ui-no-page-errors` PASS。
+- `python tests/basic/verify_basic.py --ui-only --profile vm`：38 passed / 0 failed，退出码 0。外壳、三视图切换、V-03 全链路与 V-04 全部 PASS。
+- 三条命令在同一次源码状态下依次跑完，均以退出码 0 与单次 summary 记录（避免多次运行写同一日志造成 summary 拼接）。
+- 视觉复核（Playwright 实测）：树缩进按层级递增（4/26/48/70px）；`pageErrors=[]`；看板列、详情卡、图标 SVG 均正常渲染；外部写入后点范围按钮可立即看到新条目。
 
 ## 10. 待澄清事项
 
@@ -119,9 +120,20 @@ T-01 在编码前核实 SDK 下的升级及恢复路径、当前真实 API 消�
 
 已核实（2026-12-02）：a2r-std `sqlite` 支持 `VACUUM INTO`、`ON CONFLICT DO UPDATE`、`datetime('now','localtime')`；生成客户端按形参名打包 JSON；视图内不可调函数（Plan 402），故派生行在 store 物化。`.store.view` 与关键字 `view` 冲突（解析器报 `expected LBrace`），已改名为 `view_mode`。
 
-### VM 轨缺口（未闭项，owner: work）
+### Vue 轨转译器约束（已闭项，owner: work）
 
-- 现象（可重放）：`verify_basic.py --ui-only --profile vm` → 外壳与视图切换 PASS，但 `vm-fixture-visible` / `vm-tree-select` / `vm-board-same-item` / `vm-list-same-item` 全 FAIL；隔离库 `ui-data/todos.db` 内确有 8 条 `work_items`（已直接查库确认），故**写入正常、派生行未产出**。
-- 已排除：`SYNTH-FAIL ... Undefined symbol: repository.repo_items`、`Undefined variable: ITEM_COLS`、`Undefined variable: self` 三类编译期失败均已修复（当前 VM 日志 `SYNTH-FAIL` 计数为 0，解释器返回 `ok=true`）。
-- 剩余疑点：派生逻辑现在位于 `src/front/workbench_view.at`（纯函数模块），它引用 `types.at` 里的 `WorkItem`/`ItemLink`/`TreeRow`/`BoardRow`/`ListRow`。VM 轨对这些结构类型的跨文件解析尚未实证；Vue 轨同源代码正常。
-- 下一步（本计划范围内）：给 `workbench_view.at` 补显式类型导入并在 VM 上重放；若 VM 仍不支持跨文件结构类型，则按本计划 §2「对各视图提供同一读取和变更合同」的要求，把派生降到 store 内联（这也是 VM 已实证可用的形态：`auto-notes`/`auto-calendar` 的 store 均无跨文件结构类型依赖）。
+收官阶段在 Vue 轨暴露了两个不报错的转译器约束，均由源码纪律规避（已在源码处注释固化）：
+
+1. **形参名不得与 store 字段同名**。Vue 转译器把函数体内的裸名当作 store ref 改写（`items` → `items.value`）；纯函数收到普通数组时运行期抛 `TypeError: Cannot read properties of undefined (reading 'value')`（栈顶 `ids_ascending`）。派生函数形参因此统一改为 `all_items / all_links / open_ids / scope_key / today_str / selected_id_in`。
+2. **同一 `use <module>:` 只能写一行**。拆成多行时 Vue 侧 `collect_use_module_fns` 只登记第一行的 `imported_names`，后几行的函数被调用却不内联，**且不报 R013**，运行期 `ReferenceError: link_label is not defined`。把 `link_label` 挪到第一行后内联正常（composable 内 15 个 helper 全部产出）。
+
+两条都用 Playwright 实测确认：`pageErrors=[]`、条目渲染、范围按钮重取外部写入、行选中打开详情均正常。
+
+### VM 轨缺口（已闭项，owner: work）
+
+结案结论：VM 轨派生行**并非**跨文件结构类型解析问题——`workbench_view.at` 的纯函数在 VM 上正常工作（`mode=create` 早先就能 PASS）。真实原因是**刷新语义**：
+
+- 根因：`SetScope`（范围按钮「全部工作项 / 收件箱 / 今天」）只按内存里的 `.items` 重新派生，从不重新调用 `list_items`。Vue 轨的驱动靠整页 reload 重新触发 `Init`，所以掩盖了这个缺口；VM 轨不 reload，`Init` 之后由外部（测试夹具、另一个窗口、命令行）写入的条目永远看不见。这是**真实用户可见缺陷**（多窗口/外部写入后界面不更新），不只是测试适配。
+- 修复：`SetScope` 在切范围时重取 `list_items` + `list_links`，失败仍走 `load_err` 分支（不把错误伪装成空数据）；并在代码处注明「范围按钮是 Init 之外唯一用户可触的同步点」。
+- 复验：`verify_basic.py --ui-only --profile vm` → **38 passed / 0 failed，EXIT=0**，V-03 全部断言 PASS（`vm-fixture-visible` / `vm-tree-select` / `vm-tree-detail` / `vm-board-same-item` / `vm-board-move-clicked` / `vm-list-same-item` / `vm-edit-due-saved` / `vm-tree-has-item-after-edit`），V-04 的 `vm-created-visible` 与 `ui-vm-created-visible` 亦 PASS。
+- 过程中一并修复的三类编译期失败（保留记录，供后继排查参考）：`Undefined symbol: repository.repo_items`（前端未导入仓储符号）、`Undefined variable: ITEM_COLS`（VM 不支持 `const`）、`Undefined variable: self`（VM 的 store 方法之间不能互相调用，派生因此提取为纯函数模块）。

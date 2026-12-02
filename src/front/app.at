@@ -266,6 +266,10 @@ widget App {
                                         }
                                         row {
                                             style: "items-center gap-2 shrink-0"
+                                            // 非「待开始」的行显示状态，看板换列后树里能立刻看到
+                                            if tr.status != "todo" {
+                                                text tr.status_label { style: "text-xs text-muted-foreground" }
+                                            }
                                             if tr.due_date != "" {
                                                 text tr.due_date { style: "text-xs text-muted-foreground" }
                                             }

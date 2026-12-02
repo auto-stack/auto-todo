@@ -14,9 +14,13 @@ use back.api: list_items, create_item, update_item, move_item, delete_item
 use back.api: list_links, create_link, delete_link
 // VM 轨 store 方法之间不能互相调用（实测 Undefined variable: self），派生
 // 逻辑因此放在纯函数模块里，store 只在 handler 内调用一次。
-use workbench_view: build_tree, build_board, build_list
-use workbench_view: in_scope, parent_of, title_of, path_of, child_count
-use workbench_view: kind_label, status_label, link_label
+//
+// 导入纪律（TODO-004 实证）：同一模块的 `use` 要写在一行里。拆成多行时
+// Vue 侧 collect_use_module_fns 只认第一行的 imported_names，后面几行的函数
+// 被调用却不内联进 composable，也不报 R013，运行期
+// `ReferenceError: xxx is not defined`。link_label 曾因此掉进第三行而丢失。
+use workbench_view: build_tree, build_board, build_list, link_label, in_scope
+use workbench_view: parent_of, title_of, path_of, child_count, kind_label, status_label
 
 // 树行：label = 缩进 + 标题，path = 祖先面包屑（视图直接读字段，无下标）
 type TreeRow {
@@ -299,6 +303,22 @@ var rr ItemsResult = list_items()
                 .scope_label = "收件箱"
             } else {
                 .scope_label = "今天"
+            }
+            // 切范围同时重取：范围按钮是用户触手可及的唯一同步点（Init 之外），
+            // 外部写入（其他窗口 / 命令行 / 测试夹具）后切一次范围即可看到。
+            var sr ItemsResult = list_items()
+            if sr.ok {
+                .items = sr.items
+                .today = sr.today
+                .load_err = ""
+            } else {
+                .items = []
+                .today = ""
+                .load_err = sr.err_code
+            }
+            var slr LinksResult = list_links()
+            if slr.ok {
+                .links = slr.links
             }
             .n_total = .items.len()
             .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
