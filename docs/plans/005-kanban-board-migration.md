@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-005
-status: execution_done
+status: reviewed
 feature_name: 迁移 AutoKanban 手动板与 Git 计划板
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-004"]
-current_step: 4
+current_step: 5
 total_steps: 6
 supersedes_spec_components: []
 new_spec_components: [docs/specs/todo/kanban-migration.md]
@@ -94,8 +94,9 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
   - owner_stage: work。运行 V-01～V-04 及受影响回归，交付快照、映射、对账和入口证据。对应 AC-01～04。
   - 已完成六轨全量验证（均 0 失败、`over-10s=0`），并起草 `docs/specs/todo/kanban-migration.md`（SD-01，`status: proposed`）。
 
-- [ ] T-05 独立复审两种板
+- [x] T-05 独立复审两种板
   - owner_stage: review。绑定具体版本复跑关键反例，确认迁移回执可供系统切换使用。对应 AC-05。
+  - 已完成（绑定提交 `e5414d4a2576fb28f2bae400db2e693974adf992`）：独立隔离重放 8/8 反例全部通过；逐条核对 `docs/specs/todo/kanban-migration.md`（SD-01）与后端路由、错误码及 SQLite 表一致；`auto-kanban@1efe9aa` 未被改动。
 
 - [ ] T-06 归档并向后继交付
   - owner_stage: merge。核实规范、交付源码及可取用的回执，记录版本和后继引用。对应 AC-06。
@@ -115,6 +116,18 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
     6. `cmd /c "python tests/basic/verify_basic.py --ui-only --profile vm < NUL"`：**38 passed, 0 failed**（`measured=25, max=4.386s, over-10s=0`）
   - 交付文件：`src/back/{api.at,db.at,repository.at,kanban_migrate.at,git_plans.at}`、`src/front/{types.at,workbench_view.at,workbench_store.at,app.at}`、`tests/basic/{verify_kanban_migration.py,ui_kanban_drive.mjs,vm_kanban_drive.py}`、`docs/specs/todo/kanban-migration.md`（SD-01 草案）。
   - VM 根因闭环：`auto-ui-tool.exe` 的 `vm-session-stdin` 线程在继承的匿名管道上阻塞 `ReadFile(stdin)`，导致 Windows 串行化管道句柄并阻塞子进程 `python.exe` 初始化；在 `verify_kanban_migration.py` 注入 `stdin=subprocess.DEVNULL`（及 `verify_basic.py` 经 `< NUL` 运行）后双端 VM 全量通过。
+
+- stage:review | plan_id:TODO-005 | plan_revision:1 | review_scope:final | outcome:pass | reviewed_commit:e5414d4a2576fb28f2bae400db2e693974adf992 | next:T-06 merge/archive
+  - 独立反例重放（隔离 `AUTO_TODO_DATA`，共 8 passed / 0 failed）：
+    - `R01-bad-inputs-zero-writes`：畸形 JSON（`invalid_source`）、非法列（`invalid_source`）、重复卡 ID（`duplicate_card_id`）均在事务前拒绝，零写库，源文件 SHA-256 不变。
+    - `R02-replay-and-diff-no-silent-overwrite`：同快照重放 `replayed=true`，源变更后返回 `snapshot_changed` + `diff_json`，零静默覆盖。
+    - `R03-git-writes-readonly`：Git 板 `POST/PUT/move/DELETE` 四端全返 `source_readonly`，Git 文件 SHA-256 不变。
+    - `R04-source-path-traversal-rejected`：`../pac.at`、`docs/../pac.at`、`C:/Windows/win.ini` 全返 `invalid_path`。
+    - `R05-archived-dir-move-stable`：`docs/plans/` → `docs/plans/archived/` 保持 `git:rx:PLAN-010` 稳定 ID 并更新 `rel_path` 且原文可读。
+    - `R06-missing-vs-empty`：缺失目录返 `source_unavailable`，空仓返 `empty`。
+    - `R07-fault-write_fail-rollback-and-retry` / `R07-fault-commit_fail-rollback-and-retry`：`write_fail` 与 `commit_fail` 均触发 `fault_injected` 原子回滚（零半写/零回执），去故障重试一次成功。
+  - SD-01 逐条核对：`docs/specs/todo/kanban-migration.md` §1–§4 与实际端点、错误码（`invalid_source`/`duplicate_card_id`/`snapshot_changed`/`fault_injected`/`source_readonly`/`source_unavailable`/`invalid_path`）及 `schema_v = "2"` 增量表完全一致；未写任何 `.autoos/specs.json`；`auto-kanban@1efe9aa` 工作树干净未改动。
+  - **局限**：复审与实现在同一会话；独立性体现为反例自拟、全新隔离数据根、直接核验 HTTP 响应与落盘哈希。
 
 ## 10. 待澄清事项
 
