@@ -5,6 +5,9 @@ AutoTodo 工作台，使用 AutoLang / AutoUI 开发的独立应用：路线树�
 见 [产品设计与界面图](docs/design/01-autotodo-work-items.md)和 [产品路线图](docs/roadmap-v0.6.md)。
 通用 TodoMVC 教学示例见 [AutoUI Demo](../auto-ui/examples/ui/013-todo/README.md)。
 
+更新：2026-12-04。[TODO-005](docs/plans/archived/005-kanban-board-migration.md) 已交付并归档：
+支持 AutoKanban 手动板原子迁移与回执（`POST /api/kanban/import-manual`）及多仓 Git 计划板只读投影与原文回访，现行规范见 [kanban-migration.md](docs/specs/todo/kanban-migration.md)。
+
 更新：2026-12-02。[TODO-004](docs/plans/archived/004-work-items-and-multi-view.md) 已交付并归档：
 原生工作项存储（`schema_v=2`）+ v1 老库可恢复升级 + 三视图工作台。现行规范见
 [work-items.md](docs/specs/todo/work-items.md)（工作项内核与多视图）与

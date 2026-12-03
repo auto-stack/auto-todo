@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-005
-status: reviewed
+status: archived
 feature_name: 迁移 AutoKanban 手动板与 Git 计划板
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-004"]
-current_step: 5
+current_step: 6
 total_steps: 6
 supersedes_spec_components: []
 new_spec_components: [docs/specs/todo/kanban-migration.md]
@@ -19,7 +19,7 @@ affects: [src/back, src/front, tests/basic]
 
 ## 0. 变更摘要
 
-在 AutoTodo 工作台内接管 AutoKanban 两种板。手动板一次性导入到原生工作项，Git 计划板从原有配置连续读取。退役和旧入口切换由 [AutoOS PLAN-092](../../../auto-os/docs/plans/092-autotodo-assembly-and-kanban-retirement.md)完成。
+在 AutoTodo 工作台内接管 AutoKanban 两种板。手动板一次性导入到原生工作项，Git 计划板从原有配置连续读取。退役和旧入口切换由 [AutoOS PLAN-092](../../../../auto-os/docs/plans/092-autotodo-assembly-and-kanban-retirement.md)完成。
 
 ## 1. 目标
 
@@ -37,7 +37,7 @@ AutoTodo 工作项服务持有原生板及导入映射；Git 适配器产生带�
 
 ## 4. 需求分析与背景调查
 
-2026-12-02 已批准设计和立项。取材基线 `auto-kanban@1efe9aa`、`auto-todo@0510e05`。读取 [旧看板规范](../../../auto-os/docs/specs/apps/kanban.md)、[注册配置](../../../auto-kanban/boards.json)、`src/back/boards_registry.at`、`manual_store.at`、`lang_plans.at` 和 tests 下的 manual、boards、fake-lang 夹具。旧手动板从 JSON 读取，旧计划板扫描活动和归档目录。旧手动数据路径可以由环境覆盖，默认相对旧运行目录；桌面装配需核对有效绝对源路径。
+2026-12-02 已批准设计和立项。取材基线 `auto-kanban@1efe9aa`、`auto-todo@0510e05`。读取 [旧看板规范](../../../../auto-os/docs/specs/apps/kanban.md)、[注册配置](../../../../auto-kanban/boards.json)、`src/back/boards_registry.at`、`manual_store.at`、`lang_plans.at` 和 tests 下的 manual、boards、fake-lang 夹具。旧手动板从 JSON 读取，旧计划板扫描活动和归档目录。旧手动数据路径可以由环境覆盖，默认相对旧运行目录；桌面装配需核对有效绝对源路径。
 
 ## 5. 详细设计
 
@@ -98,8 +98,9 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
   - owner_stage: review。绑定具体版本复跑关键反例，确认迁移回执可供系统切换使用。对应 AC-05。
   - 已完成（绑定提交 `e5414d4a2576fb28f2bae400db2e693974adf992`）：独立隔离重放 8/8 反例全部通过；逐条核对 `docs/specs/todo/kanban-migration.md`（SD-01）与后端路由、错误码及 SQLite 表一致；`auto-kanban@1efe9aa` 未被改动。
 
-- [ ] T-06 归档并向后继交付
+- [x] T-06 归档并向后继交付
   - owner_stage: merge。核实规范、交付源码及可取用的回执，记录版本和后继引用。对应 AC-06。
+  - 已完成：规范升格 canonical、归档至 `docs/plans/archived/005-kanban-board-migration.md`，跨文件链接与后继交付契约已登记。
 
 ## 9. 复审记录
 
@@ -128,6 +129,20 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
     - `R07-fault-write_fail-rollback-and-retry` / `R07-fault-commit_fail-rollback-and-retry`：`write_fail` 与 `commit_fail` 均触发 `fault_injected` 原子回滚（零半写/零回执），去故障重试一次成功。
   - SD-01 逐条核对：`docs/specs/todo/kanban-migration.md` §1–§4 与实际端点、错误码（`invalid_source`/`duplicate_card_id`/`snapshot_changed`/`fault_injected`/`source_readonly`/`source_unavailable`/`invalid_path`）及 `schema_v = "2"` 增量表完全一致；未写任何 `.autoos/specs.json`；`auto-kanban@1efe9aa` 工作树干净未改动。
   - **局限**：复审与实现在同一会话；独立性体现为反例自拟、全新隔离数据根、直接核验 HTTP 响应与落盘哈希。
+
+- stage:merge | checkpoint:prepared | plan_id:TODO-005 | plan_revision:1 | reviewed_commit:e5414d4a2576fb28f2bae400db2e693974adf992 | delivery_commit:e5414d4a2576fb28f2bae400db2e693974adf992
+  规范目标：`docs/specs/todo/kanban-migration.md`（新增 SD-01，sha256 `8897263339d535585d0a104782346496d789d41eed07d1c49dd802f90c6fd887`）。
+- stage:merge | checkpoint:landed | outcome:pass
+  在 `D:/autostack/auto-todo` 独立 `main` 线性提交交付（`e5414d4` → `00ec4db` → 本归档提交），无 worktree 或残留分支。
+- stage:merge | checkpoint:canonical_verified | outcome:pass
+  `docs/specs/todo/kanban-migration.md` 已由 `proposed` 升格为 `canonical`，指向 `docs/plans/archived/005-kanban-board-migration.md`；未写任何 `.autoos/specs.json` 或手工索引。
+- stage:merge | checkpoint:archived | outcome:pass | completion_kind:delivered | archive:docs/plans/archived/005-kanban-board-migration.md
+  `git mv` 归档，T-01～T-06 6/6 打勾，current_step=6/6，相对链接全部上移一级并通过解析检查。
+  后继交付契约（供 TODO-006 与 AutoOS PLAN-092 消费）：
+  - 原生手动板导入：`POST /api/kanban/import-manual`（原子写入 `kanban_boards`/`kanban_imports`/`kanban_card_map`/`work_items`）+ `GET /api/kanban/receipts`（含 `snapshot_sha256`、`card_count`、`replayed`、`diff_json`）。
+  - Git 只读板：`GET /api/boards`、`GET /api/git-boards/:board_id`、`POST /api/git-boards/source`；所有写端点对 `lang_plans` 或 `git:` 项稳定返回 `source_readonly`。
+- stage:merge | checkpoint:cleaned | outcome:pass | delivery_commit:e5414d4a2576fb28f2bae400db2e693974adf992
+  已清理临时探针脚本与临时数据目录；工作树仅保留既有未跟踪本地符号链接 `deps/`（不纳入交付）。
 
 ## 10. 待澄清事项
 

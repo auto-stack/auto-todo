@@ -1,6 +1,6 @@
 # Spec：AutoKanban 手动板与 Git 计划板迁移（TODO-005 SD-01 草案）
 
-状态：proposed（TODO-005 T-02/T-03 实现中，待 T-05 独立复审）。本规范补充 [work-items.md](work-items.md)，定义 AutoKanban 手动板一次性迁移、导入回执与 Git 只读计划板的接收规则与写保护边界。
+状态：canonical（由 [TODO-005](../../plans/archived/005-kanban-board-migration.md) 交付与归档）。本规范补充 [work-items.md](work-items.md)，定义 AutoKanban 手动板一次性迁移、导入回执与 Git 只读计划板的接收规则与写保护边界。
 
 ## 1. 手动板迁移与幂等回执（AC-01）
 
