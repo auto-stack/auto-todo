@@ -10,8 +10,7 @@
 // 失败契约沿 TODO-001：load_err/action_err 原样呈现 err_code，绝不假报成功；
 // 失败保留输入（新建/编辑文本不清空）。
 
-use back.api: list_items, create_item, update_item, move_item, delete_item
-use back.api: list_links, create_link, delete_link
+use back.api: list_items, create_item, update_item, move_item, delete_item, list_links, create_link, delete_link, list_boards, create_board_card, update_board_card, get_git_board, get_git_source
 // VM 轨 store 方法之间不能互相调用（实测 Undefined variable: self），派生
 // 逻辑因此放在纯函数模块里，store 只在 handler 内调用一次。
 //
@@ -19,8 +18,7 @@ use back.api: list_links, create_link, delete_link
 // Vue 侧 collect_use_module_fns 只认第一行的 imported_names，后面几行的函数
 // 被调用却不内联进 composable，也不报 R013，运行期
 // `ReferenceError: xxx is not defined`。link_label 曾因此掉进第三行而丢失。
-use workbench_view: build_tree, build_board, build_list, link_label, in_scope
-use workbench_view: parent_of, title_of, path_of, child_count, kind_label, status_label
+use workbench_view: build_tree, build_board, build_list, build_manual_board, build_git_tree, git_dep_label, archive_outcome_label, link_label, in_scope, parent_of, title_of, path_of, child_count, kind_label, status_label
 
 // 树行：label = 缩进 + 标题，path = 祖先面包屑（视图直接读字段，无下标）
 type TreeRow {
@@ -51,6 +49,9 @@ type BoardRow {
     col str
     pos int
     due_label str
+    priority str
+    notes str
+    updated_at str
 }
 
 // 清单行：group = next|done
@@ -118,11 +119,53 @@ store WorkbenchStore {
         var action_err str = ""
         var view_label str = "路线树"
         var scope_label str = "全部工作项"
+
+        // 多看板空间（TODO-005：原生手动板 + 只读 Git 计划板）
+        var boards []BoardSummary = []
+        var active_board_id str = ""
+        var active_board_kind str = ""
+        var active_board_title str = ""
+        var manual_new_title str = ""
+        var edit_notes str = ""
+        var edit_priority str = "P2"
+        var confirm_delete_id int = 0
+
+        var git_state str = ""
+        var git_source_root str = ""
+        var git_source_error str = ""
+        var git_cards []GitCard = []
+        var git_nodes []GitNode = []
+        var git_links []GitLink = []
+        var git_diags []GitDiag = []
+        var git_tree_rows []GitTreeRow = []
+        var git_open_ids []str = []
+        var git_archived_open bool = false
+        var git_c_drafting int = 0
+        var git_c_executing int = 0
+        var git_c_exec_done int = 0
+        var git_c_reviewed int = 0
+        var git_c_archived int = 0
+        var sel_git_empty bool = true
+        var sel_git_id str = ""
+        var sel_git_title str = ""
+        var sel_git_status str = ""
+        var sel_git_badge str = ""
+        var sel_git_outcome str = ""
+        var sel_git_progress str = ""
+        var sel_git_path str = ""
+        var sel_git_deps str = ""
+        var sel_git_source_text str = ""
+        var sel_git_source_abs str = ""
     }
 
     msg {
         Init, Refresh,
         SetView(str), SetScope(str),
+        SelectBoard(str, str, str),
+        ManualNewTitle(str), ManualAddCard,
+        EditNotes(str), EditPriority(str), CommitManualEdit,
+        AskDeleteCard(int), ConfirmDeleteCard(int), CancelDeleteCard,
+        ToggleGitArchived, ToggleGitExpand(str), SelectGitItem(str), OpenGitSource,
         ToggleExpand(int), SelectItem(int),
         OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), CreateNew,
         OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), CommitEdit,
@@ -148,9 +191,17 @@ var rr ItemsResult = list_items()
                 if llr.ok {
                     .links = llr.links
                 }
+                var br BoardsResult = list_boards()
+                if br.ok {
+                    .boards = br.boards
+                }
                 .n_total = .items.len()
                 .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
-                .board_rows = build_board(.items, .scope, .today)
+                if .active_board_kind == "manual_native" {
+                    .board_rows = build_manual_board(.items, .active_board_id)
+                } else {
+                    .board_rows = build_board(.items, .scope, .today)
+                }
                 .n_todo = 0
                 .n_doing = 0
                 .n_review = 0
@@ -185,6 +236,10 @@ var rr ItemsResult = list_items()
             var lr LinksResult = list_links()
             if lr.ok {
                 .links = lr.links
+            }
+            var br BoardsResult = list_boards()
+            if br.ok {
+                .boards = br.boards
             }
             .n_total = .items.len()
             .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
@@ -296,6 +351,10 @@ var rr ItemsResult = list_items()
         }
 
         .SetScope(s) -> {
+            .active_board_id = ""
+            .active_board_kind = ""
+            .active_board_title = ""
+            .confirm_delete_id = 0
             .scope = s
             if s == "all" {
                 .scope_label = "全部工作项"
@@ -319,6 +378,10 @@ var rr ItemsResult = list_items()
             var slr LinksResult = list_links()
             if slr.ok {
                 .links = slr.links
+            }
+            var br BoardsResult = list_boards()
+            if br.ok {
+                .boards = br.boards
             }
             .n_total = .items.len()
             .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
@@ -489,7 +552,11 @@ var rr ItemsResult = list_items()
                     }
                     .n_total = .items.len()
                     .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
-                    .board_rows = build_board(.items, .scope, .today)
+                    if .active_board_kind == "manual_native" {
+                        .board_rows = build_manual_board(.items, .active_board_id)
+                    } else {
+                        .board_rows = build_board(.items, .scope, .today)
+                    }
                     .n_todo = 0
                     .n_doing = 0
                     .n_review = 0
@@ -564,7 +631,18 @@ var rr ItemsResult = list_items()
                 .edit_due = .sel_due
                 .edit_status = .sel_status
                 .edit_parent = parent_of(.items, .selected_id)
+                .edit_notes = ""
+                .edit_priority = "P2"
+                for it in .items {
+                    if it.id == .selected_id {
+                        .edit_notes = it.notes
+                        if it.priority != "" {
+                            .edit_priority = it.priority
+                        }
+                    }
+                }
                 .confirm_delete = false
+                .confirm_delete_id = 0
             }
         }
 
@@ -668,7 +746,11 @@ var rr ItemsResult = list_items()
                     }
                     .n_total = .items.len()
                     .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
-                    .board_rows = build_board(.items, .scope, .today)
+                    if .active_board_kind == "manual_native" {
+                        .board_rows = build_manual_board(.items, .active_board_id)
+                    } else {
+                        .board_rows = build_board(.items, .scope, .today)
+                    }
                     .n_todo = 0
                     .n_doing = 0
                     .n_review = 0
@@ -722,7 +804,11 @@ var rr ItemsResult = list_items()
                 }
                 .n_total = .items.len()
                 .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
-                .board_rows = build_board(.items, .scope, .today)
+                if .active_board_kind == "manual_native" {
+                    .board_rows = build_manual_board(.items, .active_board_id)
+                } else {
+                    .board_rows = build_board(.items, .scope, .today)
+                }
                 .n_todo = 0
                 .n_doing = 0
                 .n_review = 0
@@ -782,7 +868,11 @@ var rr ItemsResult = list_items()
                     }
                     .n_total = .items.len()
                     .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
-                    .board_rows = build_board(.items, .scope, .today)
+                    if .active_board_kind == "manual_native" {
+                        .board_rows = build_manual_board(.items, .active_board_id)
+                    } else {
+                        .board_rows = build_board(.items, .scope, .today)
+                    }
                     .n_todo = 0
                     .n_doing = 0
                     .n_review = 0
@@ -828,7 +918,11 @@ var rr ItemsResult = list_items()
                     }
                     .n_total = .items.len()
                     .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
-                    .board_rows = build_board(.items, .scope, .today)
+                    if .active_board_kind == "manual_native" {
+                        .board_rows = build_manual_board(.items, .active_board_id)
+                    } else {
+                        .board_rows = build_board(.items, .scope, .today)
+                    }
                     .n_todo = 0
                     .n_doing = 0
                     .n_review = 0
@@ -873,7 +967,11 @@ var rr ItemsResult = list_items()
                     }
                     .n_total = .items.len()
                     .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
-                    .board_rows = build_board(.items, .scope, .today)
+                    if .active_board_kind == "manual_native" {
+                        .board_rows = build_manual_board(.items, .active_board_id)
+                    } else {
+                        .board_rows = build_board(.items, .scope, .today)
+                    }
                     .n_todo = 0
                     .n_doing = 0
                     .n_review = 0
@@ -917,7 +1015,11 @@ var rr ItemsResult = list_items()
                 }
                 .n_total = .items.len()
                 .tree_rows = build_tree(.items, .expanded, .scope, .today, .selected_id)
-                .board_rows = build_board(.items, .scope, .today)
+                if .active_board_kind == "manual_native" {
+                    .board_rows = build_manual_board(.items, .active_board_id)
+                } else {
+                    .board_rows = build_board(.items, .scope, .today)
+                }
                 .n_todo = 0
                 .n_doing = 0
                 .n_review = 0
@@ -1092,6 +1194,299 @@ var rr ItemsResult = list_items()
                 .sel_contrib_label = ""
                 .sel_source = ""
             }
+            }
+        }
+
+        .SelectBoard(bid, bkind, btitle) -> {
+            .active_board_id = bid
+            .active_board_kind = bkind
+            .active_board_title = btitle
+            .scope_label = btitle
+            .confirm_delete = false
+            .confirm_delete_id = 0
+            .edit_open = false
+            .action_err = ""
+            .load_err = ""
+            .view_mode = "board"
+            .view_label = "看板"
+            if bkind == "manual_native" {
+                var rr ItemsResult = list_items()
+                if rr.ok {
+                    .items = rr.items
+                    .today = rr.today
+                    .load_err = ""
+                } else {
+                    .items = []
+                    .today = ""
+                    .load_err = rr.err_code
+                }
+                var br BoardsResult = list_boards()
+                if br.ok {
+                    .boards = br.boards
+                }
+                .board_rows = build_manual_board(.items, bid)
+                .n_todo = 0
+                .n_doing = 0
+                .n_review = 0
+                .n_done = 0
+                for b in .board_rows {
+                    if b.col == "todo" {
+                        .n_todo = .n_todo + 1
+                    } else if b.col == "doing" {
+                        .n_doing = .n_doing + 1
+                    } else {
+                        .n_done = .n_done + 1
+                    }
+                }
+                .n_next = .n_todo + .n_doing
+            } else if bkind == "lang_plans" {
+                var gr GitBoardResult = get_git_board(bid)
+                .git_state = gr.state
+                .git_source_root = gr.source_root
+                .git_source_error = gr.source_error
+                .git_cards = gr.cards
+                .git_nodes = gr.nodes
+                .git_links = gr.links
+                .git_diags = gr.diagnostics
+                .git_c_drafting = 0
+                .git_c_executing = 0
+                .git_c_exec_done = 0
+                .git_c_reviewed = 0
+                .git_c_archived = 0
+                for gc in .git_cards {
+                    if gc.column == "drafting" {
+                        .git_c_drafting = .git_c_drafting + 1
+                    } else if gc.column == "executing" {
+                        .git_c_executing = .git_c_executing + 1
+                    } else if gc.column == "execution_done" {
+                        .git_c_exec_done = .git_c_exec_done + 1
+                    } else if gc.column == "reviewed" {
+                        .git_c_reviewed = .git_c_reviewed + 1
+                    } else {
+                        .git_c_archived = .git_c_archived + 1
+                    }
+                }
+                var opens []str = []
+                for gn in .git_nodes {
+                    if gn.kind == "roadmap" || gn.kind == "milestone" || gn.kind == "plan" || gn.kind == "phase" {
+                        opens.push(gn.stable_id)
+                    }
+                }
+                .git_open_ids = opens
+                .sel_git_empty = true
+                .sel_git_id = ""
+                .sel_git_title = ""
+                .sel_git_status = ""
+                .sel_git_badge = ""
+                .sel_git_outcome = ""
+                .sel_git_progress = ""
+                .sel_git_path = ""
+                .sel_git_deps = ""
+                .sel_git_source_text = ""
+                .sel_git_source_abs = ""
+                if .git_cards.len() > 0 {
+                    var c0 GitCard = .git_cards[0]
+                    .sel_git_empty = false
+                    .sel_git_id = c0.stable_id
+                    .sel_git_title = c0.title
+                    .sel_git_status = c0.column
+                    .sel_git_badge = c0.badge
+                    .sel_git_outcome = archive_outcome_label(c0.archive_outcome)
+                    .sel_git_progress = c0.progress
+                    .sel_git_path = c0.rel_path
+                    .sel_git_deps = git_dep_label(.git_nodes, .git_links, c0.stable_id)
+                }
+                .git_tree_rows = build_git_tree(.git_nodes, .git_open_ids, .sel_git_id)
+            }
+        }
+
+        .ManualNewTitle(t) -> {
+            .manual_new_title = t
+        }
+
+        .ManualAddCard -> {
+            if .active_board_kind == "manual_native" && .manual_new_title != "" {
+                var r ItemResult = create_board_card(.active_board_id, .manual_new_title, "todo", "", "P2")
+                if r.ok {
+                    .manual_new_title = ""
+                    .action_err = ""
+                    var rr ItemsResult = list_items()
+                    if rr.ok {
+                        .items = rr.items
+                        .today = rr.today
+                    }
+                    .board_rows = build_manual_board(.items, .active_board_id)
+                    .n_todo = 0
+                    .n_doing = 0
+                    .n_done = 0
+                    for b in .board_rows {
+                        if b.col == "todo" {
+                            .n_todo = .n_todo + 1
+                        } else if b.col == "doing" {
+                            .n_doing = .n_doing + 1
+                        } else {
+                            .n_done = .n_done + 1
+                        }
+                    }
+                    .n_next = .n_todo + .n_doing
+                    .selected_id = r.item.id
+                } else {
+                    .action_err = r.err_code
+                }
+            }
+        }
+
+        .EditNotes(t) -> {
+            .edit_notes = t
+        }
+
+        .EditPriority(p) -> {
+            .edit_priority = p
+        }
+
+        .CommitManualEdit -> {
+            if .selected_id > 0 {
+                if .edit_title == "" {
+                    .action_err = "blank_input"
+                } else {
+                    var r ItemResult = update_board_card(.active_board_id, f"${.selected_id}", .edit_title, .edit_notes, .edit_priority, 0)
+                    if r.ok {
+                        .edit_open = false
+                        .action_err = ""
+                        var rr ItemsResult = list_items()
+                        if rr.ok {
+                            .items = rr.items
+                            .today = rr.today
+                        }
+                        .board_rows = build_manual_board(.items, .active_board_id)
+                        .n_todo = 0
+                        .n_doing = 0
+                        .n_done = 0
+                        for b in .board_rows {
+                            if b.col == "todo" {
+                                .n_todo = .n_todo + 1
+                            } else if b.col == "doing" {
+                                .n_doing = .n_doing + 1
+                            } else {
+                                .n_done = .n_done + 1
+                            }
+                        }
+                        .sel_title = r.item.title
+                    } else {
+                        .action_err = r.err_code
+                    }
+                }
+            }
+        }
+
+        .AskDeleteCard(cid) -> {
+            .confirm_delete_id = cid
+        }
+
+        .CancelDeleteCard -> {
+            .confirm_delete_id = 0
+        }
+
+        .ConfirmDeleteCard(cid) -> {
+            var r MutationResult = delete_item(cid)
+            if r.ok {
+                .confirm_delete_id = 0
+                if .selected_id == cid {
+                    .selected_id = 0
+                    .sel_empty = true
+                }
+                .action_err = ""
+                var rr ItemsResult = list_items()
+                if rr.ok {
+                    .items = rr.items
+                    .today = rr.today
+                }
+                .board_rows = build_manual_board(.items, .active_board_id)
+                .n_todo = 0
+                .n_doing = 0
+                .n_done = 0
+                for b in .board_rows {
+                    if b.col == "todo" {
+                        .n_todo = .n_todo + 1
+                    } else if b.col == "doing" {
+                        .n_doing = .n_doing + 1
+                    } else {
+                        .n_done = .n_done + 1
+                    }
+                }
+            } else {
+                .action_err = r.err_code
+            }
+        }
+
+        .ToggleGitArchived -> {
+            .git_archived_open = .git_archived_open == false
+        }
+
+        .ToggleGitExpand(sid) -> {
+            var open bool = false
+            for e in .git_open_ids {
+                if e == sid {
+                    open = true
+                }
+            }
+            var next []str = []
+            for e in .git_open_ids {
+                if e != sid {
+                    next.push(e)
+                }
+            }
+            if open == false {
+                next.push(sid)
+            }
+            .git_open_ids = next
+            .git_tree_rows = build_git_tree(.git_nodes, .git_open_ids, .sel_git_id)
+        }
+
+        .SelectGitItem(sid) -> {
+            .sel_git_id = sid
+            .sel_git_source_text = ""
+            .sel_git_source_abs = ""
+            .sel_git_empty = true
+            for gc in .git_cards {
+                if gc.stable_id == sid {
+                    .sel_git_empty = false
+                    .sel_git_title = gc.title
+                    .sel_git_status = gc.column
+                    .sel_git_badge = gc.badge
+                    .sel_git_outcome = archive_outcome_label(gc.archive_outcome)
+                    .sel_git_progress = gc.progress
+                    .sel_git_path = gc.rel_path
+                    .sel_git_deps = git_dep_label(.git_nodes, .git_links, sid)
+                }
+            }
+            if .sel_git_empty {
+                for gn in .git_nodes {
+                    if gn.stable_id == sid {
+                        .sel_git_empty = false
+                        .sel_git_title = gn.title
+                        .sel_git_status = gn.status
+                        .sel_git_badge = gn.badge
+                        .sel_git_outcome = ""
+                        .sel_git_progress = gn.progress
+                        .sel_git_path = gn.rel_path
+                        .sel_git_deps = git_dep_label(.git_nodes, .git_links, sid)
+                    }
+                }
+            }
+            .git_tree_rows = build_git_tree(.git_nodes, .git_open_ids, .sel_git_id)
+        }
+
+        .OpenGitSource -> {
+            if .active_board_kind == "lang_plans" && .sel_git_path != "" {
+                var sr SourceDocResult = get_git_source(.active_board_id, .sel_git_path)
+                if sr.ok {
+                    .sel_git_source_abs = sr.abs_path
+                    .sel_git_source_text = sr.content
+                    .action_err = ""
+                } else {
+                    .action_err = sr.err_code
+                }
             }
         }
 

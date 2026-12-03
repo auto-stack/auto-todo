@@ -37,6 +37,11 @@ widget App {
     msg {
         Init,
         SetView(str), SetScope(str),
+        SelectBoard(str, str, str),
+        ManualNewTitle(str), ManualAddCard,
+        EditNotes(str), EditPriority(str), CommitManualEdit,
+        AskDeleteCard(int), ConfirmDeleteCard(int), CancelDeleteCard,
+        ToggleGitArchived, ToggleGitExpand(str), SelectGitItem(str), OpenGitSource,
         ToggleExpand(int), SelectItem(int),
         OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), CreateNew,
         OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), CommitEdit,
@@ -71,21 +76,36 @@ widget App {
                 }
                 button {
                     onclick: .SetScope("inbox")
-                    style: if .store.scope == "inbox" { nav_item_on } else { nav_item }
+                    style: if .store.active_board_id == "" && .store.scope == "inbox" { nav_item_on } else { nav_item }
                     icon (name: "inbox", size: 16)
                     text "收件箱" { style: "text-sm" }
                 }
                 button {
                     onclick: .SetScope("today")
-                    style: if .store.scope == "today" { nav_item_on } else { nav_item }
+                    style: if .store.active_board_id == "" && .store.scope == "today" { nav_item_on } else { nav_item }
                     icon (name: "calendar", size: 16)
                     text "今天" { style: "text-sm" }
                 }
                 button {
                     onclick: .SetScope("all")
-                    style: if .store.scope == "all" { nav_item_on } else { nav_item }
+                    style: if .store.active_board_id == "" && .store.scope == "all" { nav_item_on } else { nav_item }
                     icon (name: "folder", size: 16)
                     text "全部工作项" { style: "text-sm" }
+                }
+                if .store.boards.len() > 0 {
+                    col {
+                        style: "gap-1 pt-4"
+                        text "看板空间" { style: "text-xs font-medium text-muted-foreground px-2 pb-1" }
+                        for brd in .store.boards {
+                            button {
+                                key: brd.id
+                                onclick: .SelectBoard(brd.id, brd.kind, brd.title)
+                                style: if .store.active_board_id == brd.id { nav_item_on } else { nav_item }
+                                icon (name: "columns", size: 15)
+                                text brd.title { style: "text-sm truncate flex-1" }
+                            }
+                        }
+                    }
                 }
                 col {
                     style: "flex-1"
@@ -113,9 +133,15 @@ widget App {
                     }
                     row {
                         style: "items-center gap-2 shrink-0"
-                        button "+ 新建" {
-                            onclick: .OpenCreator("action")
-                            style: primary_btn
+                        if .store.active_board_kind == "" {
+                            button "+ 新建" {
+                                onclick: .OpenCreator("action")
+                                style: primary_btn
+                            }
+                        } else if .store.active_board_kind == "lang_plans" {
+                            text "只读来源" { style: "text-xs px-2.5 py-1 rounded-full bg-muted text-muted-foreground font-medium" }
+                        } else {
+                            text "原生手动板" { style: "text-xs px-2.5 py-1 rounded-full bg-primary/10 text-primary font-medium" }
                         }
                     }
                 }
@@ -123,22 +149,38 @@ widget App {
                 // 视图切换（设计图：路线树 | 看板 | 清单 分栏标签）
                 row {
                     style: "shrink-0 items-center"
-                    row {
-                        style: "items-center gap-0 bg-card border border-border rounded-lg p-0.5"
-                        button {
-                            onclick: .SetView("tree")
-                            style: if .store.view_mode == "tree" { seg_on } else { seg }
-                            text "路线树" { style: "text-sm" }
+                    if .store.active_board_kind == "" {
+                        row {
+                            style: "items-center gap-0 bg-card border border-border rounded-lg p-0.5"
+                            button {
+                                onclick: .SetView("tree")
+                                style: if .store.view_mode == "tree" { seg_on } else { seg }
+                                text "路线树" { style: "text-sm" }
+                            }
+                            button {
+                                onclick: .SetView("board")
+                                style: if .store.view_mode == "board" { seg_on } else { seg }
+                                text "看板" { style: "text-sm" }
+                            }
+                            button {
+                                onclick: .SetView("list")
+                                style: if .store.view_mode == "list" { seg_on } else { seg }
+                                text "清单" { style: "text-sm" }
+                            }
                         }
-                        button {
-                            onclick: .SetView("board")
-                            style: if .store.view_mode == "board" { seg_on } else { seg }
-                            text "看板" { style: "text-sm" }
-                        }
-                        button {
-                            onclick: .SetView("list")
-                            style: if .store.view_mode == "list" { seg_on } else { seg }
-                            text "清单" { style: "text-sm" }
+                    } else if .store.active_board_kind == "lang_plans" {
+                        row {
+                            style: "items-center gap-0 bg-card border border-border rounded-lg p-0.5"
+                            button {
+                                onclick: .SetView("board")
+                                style: if .store.view_mode == "board" { seg_on } else { seg }
+                                text "看板" { style: "text-sm" }
+                            }
+                            button {
+                                onclick: .SetView("tree")
+                                style: if .store.view_mode == "tree" { seg_on } else { seg }
+                                text "路线树" { style: "text-sm" }
+                            }
                         }
                     }
                 }
@@ -224,6 +266,8 @@ widget App {
                     col {
                         style: "flex-1 min-w-0 bg-card border border-border rounded-xl overflow-hidden"
 
+                        // 原生工作台三视图（active_board_kind == ""）
+                        if .store.active_board_kind == "" {
                         // 路线树
                         if .store.view_mode == "tree" {
                             col {
@@ -555,12 +599,491 @@ widget App {
                                 }
                             }
                         }
+                        }
+
+                        // 原生手动板（TODO-005：三列 todo/doing/done + 优先级 + 快速添加 + 确认删除）
+                        if .store.active_board_kind == "manual_native" {
+                            col {
+                                style: "flex-1 min-h-0 p-3 gap-3"
+                                row {
+                                    style: "shrink-0 items-center gap-2"
+                                    input {
+                                        value: .store.manual_new_title
+                                        oninput: .ManualNewTitle
+                                        onenter: .ManualAddCard
+                                        placeholder: "添加新卡片…"
+                                        style: field_input
+                                    }
+                                    button "添加" {
+                                        onclick: .ManualAddCard
+                                        style: primary_btn
+                                    }
+                                }
+                                row {
+                                    style: "flex-1 min-h-0 gap-3 items-stretch overflow-x-auto"
+                                    // 待办列
+                                    col {
+                                        style: col_shell
+                                        row {
+                                            style: "items-center justify-between shrink-0"
+                                            text "待办" { style: "text-sm font-semibold text-foreground" }
+                                            text f"${.store.n_todo}" { style: "text-xs text-muted-foreground" }
+                                        }
+                                        col {
+                                            style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                            for b in .store.board_rows {
+                                                if b.col == "todo" {
+                                                    col {
+                                                        key: b.id
+                                                        style: card_base
+                                                        row {
+                                                            style: "items-center gap-2 w-full"
+                                                            text b.priority { style: "text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0" }
+                                                            text b.title {
+                                                                onclick: .SelectItem(b.id)
+                                                                style: card_title
+                                                            }
+                                                        }
+                                                        if b.notes != "" {
+                                                            text b.notes { style: "text-xs text-muted-foreground truncate w-full" }
+                                                        }
+                                                        row {
+                                                            style: "items-center gap-1 pt-1 w-full"
+                                                            button "▲" {
+                                                                onclick: .ShiftItem(b.id, -1)
+                                                                style: ghost_btn
+                                                            }
+                                                            button "▼" {
+                                                                onclick: .ShiftItem(b.id, 1)
+                                                                style: ghost_btn
+                                                            }
+                                                            button "▶" {
+                                                                onclick: .MoveItem(b.id, "doing")
+                                                                style: ghost_btn
+                                                            }
+                                                            if .store.confirm_delete_id == b.id {
+                                                                button "确认" {
+                                                                    onclick: .ConfirmDeleteCard(b.id)
+                                                                    style: "h-7 px-2 items-center justify-center rounded text-xs bg-destructive text-primary-foreground"
+                                                                }
+                                                                button "取消" {
+                                                                    onclick: .CancelDeleteCard
+                                                                    style: ghost_btn
+                                                                }
+                                                            } else {
+                                                                button "×" {
+                                                                    onclick: .AskDeleteCard(b.id)
+                                                                    style: danger_btn
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // 进行中列
+                                    col {
+                                        style: col_shell
+                                        row {
+                                            style: "items-center justify-between shrink-0"
+                                            text "进行中" { style: "text-sm font-semibold text-primary" }
+                                            text f"${.store.n_doing}" { style: "text-xs text-primary" }
+                                        }
+                                        col {
+                                            style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                            for b in .store.board_rows {
+                                                if b.col == "doing" {
+                                                    col {
+                                                        key: b.id
+                                                        style: card_base
+                                                        row {
+                                                            style: "items-center gap-2 w-full"
+                                                            text b.priority { style: "text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0" }
+                                                            text b.title {
+                                                                onclick: .SelectItem(b.id)
+                                                                style: card_title
+                                                            }
+                                                        }
+                                                        if b.notes != "" {
+                                                            text b.notes { style: "text-xs text-muted-foreground truncate w-full" }
+                                                        }
+                                                        row {
+                                                            style: "items-center gap-1 pt-1 w-full"
+                                                            button "▲" {
+                                                                onclick: .ShiftItem(b.id, -1)
+                                                                style: ghost_btn
+                                                            }
+                                                            button "▼" {
+                                                                onclick: .ShiftItem(b.id, 1)
+                                                                style: ghost_btn
+                                                            }
+                                                            button "◀" {
+                                                                onclick: .MoveItem(b.id, "todo")
+                                                                style: ghost_btn
+                                                            }
+                                                            button "▶" {
+                                                                onclick: .MoveItem(b.id, "done")
+                                                                style: ghost_btn
+                                                            }
+                                                            if .store.confirm_delete_id == b.id {
+                                                                button "确认" {
+                                                                    onclick: .ConfirmDeleteCard(b.id)
+                                                                    style: "h-7 px-2 items-center justify-center rounded text-xs bg-destructive text-primary-foreground"
+                                                                }
+                                                                button "取消" {
+                                                                    onclick: .CancelDeleteCard
+                                                                    style: ghost_btn
+                                                                }
+                                                            } else {
+                                                                button "×" {
+                                                                    onclick: .AskDeleteCard(b.id)
+                                                                    style: danger_btn
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    // 完成列
+                                    col {
+                                        style: col_shell
+                                        row {
+                                            style: "items-center justify-between shrink-0"
+                                            text "完成" { style: "text-sm font-semibold text-muted-foreground" }
+                                            text f"${.store.n_done}" { style: "text-xs text-muted-foreground" }
+                                        }
+                                        col {
+                                            style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                            for b in .store.board_rows {
+                                                if b.col == "done" {
+                                                    col {
+                                                        key: b.id
+                                                        style: card_base
+                                                        row {
+                                                            style: "items-center gap-2 w-full"
+                                                            text b.priority { style: "text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0" }
+                                                            text b.title {
+                                                                onclick: .SelectItem(b.id)
+                                                                style: card_title
+                                                            }
+                                                        }
+                                                        if b.notes != "" {
+                                                            text b.notes { style: "text-xs text-muted-foreground truncate w-full" }
+                                                        }
+                                                        row {
+                                                            style: "items-center gap-1 pt-1 w-full"
+                                                            button "▲" {
+                                                                onclick: .ShiftItem(b.id, -1)
+                                                                style: ghost_btn
+                                                            }
+                                                            button "▼" {
+                                                                onclick: .ShiftItem(b.id, 1)
+                                                                style: ghost_btn
+                                                            }
+                                                            button "◀" {
+                                                                onclick: .MoveItem(b.id, "doing")
+                                                                style: ghost_btn
+                                                            }
+                                                            if .store.confirm_delete_id == b.id {
+                                                                button "确认" {
+                                                                    onclick: .ConfirmDeleteCard(b.id)
+                                                                    style: "h-7 px-2 items-center justify-center rounded text-xs bg-destructive text-primary-foreground"
+                                                                }
+                                                                button "取消" {
+                                                                    onclick: .CancelDeleteCard
+                                                                    style: ghost_btn
+                                                                }
+                                                            } else {
+                                                                button "×" {
+                                                                    onclick: .AskDeleteCard(b.id)
+                                                                    style: danger_btn
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Git 只读计划板（TODO-005：五态 + 归档折叠 + 路线树 + 诊断，无写控件）
+                        if .store.active_board_kind == "lang_plans" {
+                            col {
+                                style: "flex-1 min-h-0 p-3 gap-3 overflow-y-auto"
+                                if .store.git_state == "source_unavailable" {
+                                    col {
+                                        style: "p-6 gap-2 bg-destructive/10 border border-destructive/30 rounded-xl"
+                                        text "来源不可用（source_unavailable）" { style: "text-sm font-semibold text-destructive" }
+                                        text .store.git_source_error { style: "text-xs text-destructive" }
+                                    }
+                                } else if .store.git_state == "empty" {
+                                    col {
+                                        style: "p-6 gap-2 bg-muted/40 border border-border rounded-xl"
+                                        text "该 Git 来源暂无 Plan 文档（empty）" { style: "text-sm text-muted-foreground" }
+                                        text .store.git_source_root { style: "text-xs text-muted-foreground" }
+                                    }
+                                } else {
+                                    if .store.git_diags.len() > 0 {
+                                        col {
+                                            style: "shrink-0 p-2.5 gap-1 bg-muted/60 border border-border rounded-lg"
+                                            text f"来源诊断（${.store.git_diags.len()} 条）" { style: "text-xs font-medium text-foreground" }
+                                            for dg in .store.git_diags {
+                                                text f"[${dg.kind}] ${dg.detail}" { style: "text-xs text-muted-foreground" }
+                                            }
+                                        }
+                                    }
+                                    if .store.view_mode == "board" {
+                                        row {
+                                            style: "flex-1 min-h-0 gap-3 items-stretch overflow-x-auto"
+                                            // Drafting
+                                            col {
+                                                style: col_shell
+                                                row {
+                                                    style: "items-center justify-between shrink-0"
+                                                    text "Drafting" { style: "text-sm font-semibold text-foreground" }
+                                                    text f"${.store.git_c_drafting}" { style: "text-xs text-muted-foreground" }
+                                                }
+                                                col {
+                                                    style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                                    for gc in .store.git_cards {
+                                                        if gc.column == "drafting" {
+                                                            col {
+                                                                key: gc.rel_path
+                                                                style: card_base
+                                                                row {
+                                                                    style: "items-center gap-1.5 w-full"
+                                                                    text gc.plan_id { style: "text-xs font-medium text-primary bg-primary/10 rounded px-1.5 py-0.5 shrink-0" }
+                                                                    if gc.badge != "" {
+                                                                        text gc.badge { style: "text-xs text-muted-foreground border border-border rounded px-1 shrink-0" }
+                                                                    }
+                                                                    if gc.duplicate {
+                                                                        text "重复ID" { style: "text-xs text-destructive shrink-0" }
+                                                                    }
+                                                                }
+                                                                text gc.title {
+                                                                    onclick: .SelectGitItem(gc.stable_id)
+                                                                    style: card_title
+                                                                }
+                                                                text gc.progress { style: "text-xs text-muted-foreground" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Executing
+                                            col {
+                                                style: col_shell
+                                                row {
+                                                    style: "items-center justify-between shrink-0"
+                                                    text "Executing" { style: "text-sm font-semibold text-primary" }
+                                                    text f"${.store.git_c_executing}" { style: "text-xs text-primary" }
+                                                }
+                                                col {
+                                                    style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                                    for gc in .store.git_cards {
+                                                        if gc.column == "executing" {
+                                                            col {
+                                                                key: gc.rel_path
+                                                                style: card_base
+                                                                row {
+                                                                    style: "items-center gap-1.5 w-full"
+                                                                    text gc.plan_id { style: "text-xs font-medium text-primary bg-primary/10 rounded px-1.5 py-0.5 shrink-0" }
+                                                                    if gc.duplicate {
+                                                                        text "重复ID" { style: "text-xs text-destructive shrink-0" }
+                                                                    }
+                                                                }
+                                                                text gc.title {
+                                                                    onclick: .SelectGitItem(gc.stable_id)
+                                                                    style: card_title
+                                                                }
+                                                                text gc.progress { style: "text-xs text-muted-foreground" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Execution Done
+                                            col {
+                                                style: col_shell
+                                                row {
+                                                    style: "items-center justify-between shrink-0"
+                                                    text "Execution Done" { style: "text-sm font-semibold text-muted-foreground" }
+                                                    text f"${.store.git_c_exec_done}" { style: "text-xs text-muted-foreground" }
+                                                }
+                                                col {
+                                                    style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                                    for gc in .store.git_cards {
+                                                        if gc.column == "execution_done" {
+                                                            col {
+                                                                key: gc.rel_path
+                                                                style: card_base
+                                                                row {
+                                                                    style: "items-center gap-1.5 w-full"
+                                                                    text gc.plan_id { style: "text-xs font-medium text-primary bg-primary/10 rounded px-1.5 py-0.5 shrink-0" }
+                                                                }
+                                                                text gc.title {
+                                                                    onclick: .SelectGitItem(gc.stable_id)
+                                                                    style: card_title
+                                                                }
+                                                                text gc.progress { style: "text-xs text-muted-foreground" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            // Reviewed
+                                            col {
+                                                style: col_shell
+                                                row {
+                                                    style: "items-center justify-between shrink-0"
+                                                    text "Reviewed" { style: "text-sm font-semibold text-foreground" }
+                                                    text f"${.store.git_c_reviewed}" { style: "text-xs text-muted-foreground" }
+                                                }
+                                                col {
+                                                    style: "flex-1 min-h-0 gap-2 overflow-y-auto"
+                                                    for gc in .store.git_cards {
+                                                        if gc.column == "reviewed" {
+                                                            col {
+                                                                key: gc.rel_path
+                                                                style: card_base
+                                                                row {
+                                                                    style: "items-center gap-1.5 w-full"
+                                                                    text gc.plan_id { style: "text-xs font-medium text-primary bg-primary/10 rounded px-1.5 py-0.5 shrink-0" }
+                                                                }
+                                                                text gc.title {
+                                                                    onclick: .SelectGitItem(gc.stable_id)
+                                                                    style: card_title
+                                                                }
+                                                                text gc.progress { style: "text-xs text-muted-foreground" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        // 归档折叠区
+                                        col {
+                                            style: "shrink-0 bg-muted/30 border border-border rounded-xl p-2.5 gap-2"
+                                            button {
+                                                onclick: .ToggleGitArchived
+                                                style: "w-full justify-between items-center border-0 bg-transparent px-1 py-1 text-sm font-medium text-foreground"
+                                                text f"已归档 (${.store.git_c_archived})" { style: "text-sm" }
+                                            }
+                                            if .store.git_archived_open {
+                                                col {
+                                                    style: "gap-1.5"
+                                                    for gc in .store.git_cards {
+                                                        if gc.column == "archived" {
+                                                            row {
+                                                                key: gc.rel_path
+                                                                style: "items-center justify-between gap-2 px-2.5 py-1.5 bg-card border border-border rounded-lg"
+                                                                text gc.plan_id { style: "text-xs font-medium text-muted-foreground shrink-0" }
+                                                                text gc.title {
+                                                                    onclick: .SelectGitItem(gc.stable_id)
+                                                                    style: "text-xs text-foreground flex-1 truncate"
+                                                                }
+                                                                text gc.rel_path { style: "text-xs text-muted-foreground shrink-0" }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if .store.view_mode == "tree" {
+                                        col {
+                                            style: "flex-1 min-h-0 gap-0.5 overflow-y-auto"
+                                            for gr in .store.git_tree_rows {
+                                                row {
+                                                    key: gr.stable_id
+                                                    style: gr.indent_style
+                                                    if gr.has_children {
+                                                        button {
+                                                            onclick: .ToggleGitExpand(gr.stable_id)
+                                                            style: "w-6 h-6 shrink-0 border-0 bg-transparent items-center justify-center rounded text-muted-foreground hover:bg-accent"
+                                                            if gr.is_open {
+                                                                icon (name: "chevron-down", size: 14)
+                                                            } else {
+                                                                icon (name: "chevron-right", size: 14)
+                                                            }
+                                                        }
+                                                    } else {
+                                                        col {
+                                                            style: "w-6 shrink-0"
+                                                        }
+                                                    }
+                                                    text gr.kind_label { style: "text-xs px-1.5 py-0.5 rounded bg-muted text-muted-foreground shrink-0" }
+                                                    text gr.label {
+                                                        onclick: .SelectGitItem(gr.stable_id)
+                                                        style: "text-sm text-foreground flex-1"
+                                                    }
+                                                    if gr.progress != "" {
+                                                        text gr.progress { style: "text-xs text-muted-foreground shrink-0" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // ── 详情卡 ─────────────────────────────────────
                     col {
                         style: "w-80 shrink-0 bg-card border border-border rounded-xl p-5 gap-3 overflow-y-auto"
-                        if .store.sel_empty {
+                        if .store.active_board_kind == "lang_plans" {
+                            if .store.sel_git_empty {
+                                text "选择 Git 计划或路线节点查看只读详情" { style: "text-sm text-muted-foreground py-10 text-center" }
+                            } else {
+                                col {
+                                    style: "gap-2"
+                                    text .store.sel_git_title { style: "text-base font-semibold text-foreground" }
+                                    text .store.sel_git_id { style: "text-xs text-muted-foreground" }
+                                    row {
+                                        style: "items-center gap-2 flex-wrap"
+                                        text .store.sel_git_status { style: "text-xs bg-primary/10 text-primary rounded-full px-2.5 py-1" }
+                                        if .store.sel_git_badge != "" {
+                                            text .store.sel_git_badge { style: "text-xs border border-border rounded-full px-2 py-0.5 text-muted-foreground" }
+                                        }
+                                        if .store.sel_git_outcome != "" {
+                                            text .store.sel_git_outcome { style: "text-xs bg-muted rounded-full px-2 py-0.5 text-foreground" }
+                                        }
+                                    }
+                                    if .store.sel_git_progress != "" {
+                                        row {
+                                            style: "items-center justify-between"
+                                            text "进度" { style: "text-xs text-muted-foreground" }
+                                            text .store.sel_git_progress { style: "text-xs text-foreground" }
+                                        }
+                                    }
+                                    row {
+                                        style: "items-center justify-between gap-2"
+                                        text "原文路径" { style: "text-xs text-muted-foreground shrink-0" }
+                                        text .store.sel_git_path { style: "text-xs text-foreground truncate" }
+                                    }
+                                    text "依赖/关联" { style: "text-xs text-muted-foreground pt-1" }
+                                    text .store.sel_git_deps { style: "text-xs text-foreground" }
+                                    button "查看原文" {
+                                        onclick: .OpenGitSource
+                                        style: primary_btn
+                                    }
+                                    if .store.sel_git_source_text != "" {
+                                        col {
+                                            style: "gap-1.5 pt-2 border-t border-border"
+                                            text .store.sel_git_source_abs { style: "text-xs text-muted-foreground truncate" }
+                                            text .store.sel_git_source_text { style: "text-xs text-foreground whitespace-pre-wrap" }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if .store.sel_empty {
                             text "选择一项查看详情" { style: "text-sm text-muted-foreground py-10 text-center" }
                         } else {
                             row {
@@ -598,6 +1121,45 @@ widget App {
                                         placeholder: "YYYY-MM-DD"
                                         style: field_input
                                     }
+                                    if .store.active_board_kind == "manual_native" {
+                                        text "详情" { style: "text-xs text-muted-foreground" }
+                                        input {
+                                            value: .store.edit_notes
+                                            oninput: .EditNotes
+                                            placeholder: "卡片详情…"
+                                            style: field_input
+                                        }
+                                        text "优先级" { style: "text-xs text-muted-foreground" }
+                                        row {
+                                            style: "items-center gap-1"
+                                            button {
+                                                onclick: .EditPriority("P0")
+                                                style: if .store.edit_priority == "P0" { chip_on } else { chip }
+                                                text "P0" { style: "text-xs" }
+                                            }
+                                            button {
+                                                onclick: .EditPriority("P1")
+                                                style: if .store.edit_priority == "P1" { chip_on } else { chip }
+                                                text "P1" { style: "text-xs" }
+                                            }
+                                            button {
+                                                onclick: .EditPriority("P2")
+                                                style: if .store.edit_priority == "P2" { chip_on } else { chip }
+                                                text "P2" { style: "text-xs" }
+                                            }
+                                        }
+                                        row {
+                                            style: "items-center gap-2 pt-1"
+                                            button "保存" {
+                                                onclick: .CommitManualEdit
+                                                style: primary_btn
+                                            }
+                                            button "取消" {
+                                                onclick: .CancelEdit
+                                                style: ghost_btn
+                                            }
+                                        }
+                                    } else {
                                     text "状态" { style: "text-xs text-muted-foreground" }
                                     row {
                                         style: "items-center gap-1"
@@ -632,6 +1194,7 @@ widget App {
                                             onclick: .CancelEdit
                                             style: ghost_btn
                                         }
+                                    }
                                     }
                                 }
                             } else {
@@ -744,6 +1307,58 @@ widget App {
 
         .SetScope(s) -> {
             store.SetScope(s)
+        }
+
+        .SelectBoard(bid, bkind, btitle) -> {
+            store.SelectBoard(bid, bkind, btitle)
+        }
+
+        .ManualNewTitle(t) -> {
+            store.ManualNewTitle(t)
+        }
+
+        .ManualAddCard -> {
+            store.ManualAddCard()
+        }
+
+        .EditNotes(t) -> {
+            store.EditNotes(t)
+        }
+
+        .EditPriority(p) -> {
+            store.EditPriority(p)
+        }
+
+        .CommitManualEdit -> {
+            store.CommitManualEdit()
+        }
+
+        .AskDeleteCard(cid) -> {
+            store.AskDeleteCard(cid)
+        }
+
+        .ConfirmDeleteCard(cid) -> {
+            store.ConfirmDeleteCard(cid)
+        }
+
+        .CancelDeleteCard -> {
+            store.CancelDeleteCard()
+        }
+
+        .ToggleGitArchived -> {
+            store.ToggleGitArchived()
+        }
+
+        .ToggleGitExpand(sid) -> {
+            store.ToggleGitExpand(sid)
+        }
+
+        .SelectGitItem(sid) -> {
+            store.SelectGitItem(sid)
+        }
+
+        .OpenGitSource -> {
+            store.OpenGitSource()
         }
 
         .ToggleExpand(id) -> {

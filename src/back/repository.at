@@ -85,11 +85,11 @@ fn v1_snapshot_path() str {
 
 /// SQL 字符串字面量：单引号包裹 + 内部 ' 翻倍（bundled SQLite DQS=0，
 /// 双引号是标识符不是字面量——json.encode 的双引号在 VALUES/WHERE 里必炸）。
-fn sql_str(s str) str {
+pub fn sql_str(s str) str {
     return "'" + s.replace("'", "''") + "'"
 }
 
-fn parse_int(s str) int {
+pub fn parse_int(s str) int {
     var r int = 0
     var neg bool = false
     var i int = 0
@@ -116,12 +116,12 @@ fn parse_int(s str) int {
     return r
 }
 
-fn is_blank_text(s str) bool {
+pub fn is_blank_text(s str) bool {
     return s.trim() == ""
 }
 
 /// 故障注入门（仅测试；生产环境不设置 AUTO_TODO_FAULT）
-fn fault() str {
+pub fn fault() str {
     return env.get("AUTO_TODO_FAULT")
 }
 
@@ -211,14 +211,14 @@ fn ensure_schema() str {
         sv = meta_get_on(db, "schema_v")
     }
     if sv == "2" {
-        // v2 既有库：结构必须完整且无他方表（纯读校验后零写入快路径）
+        // v2 既有库：结构必须完整且无他方表（纯读校验后零写入快路径；缺看板扩展列/表时增补）
         if have_items == false {
             return "schema_unsupported"
         }
         if extra_table_count(db, true) > 0 {
             return "schema_unsupported"
         }
-        return ""
+        return ensure_v2_kanban_extensions(db)
     }
     if sv == "1" {
         // v1 既有库：可恢复升级路径（原件快照 + 单事务迁移）
@@ -271,11 +271,11 @@ fn ensure_schema() str {
 }
 
 /// 非本应用的用户表计数（排除 sqlite_* 内部表）。
-/// v2 白名单：meta/work_items/item_links；v1 白名单：meta/todos。
+/// v2 白名单：meta/work_items/item_links/kanban_boards/kanban_imports/kanban_card_map；v1 白名单：meta/todos。
 fn extra_table_count(db SqliteDb, v2 bool) int {
     var sql str = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('meta','todos')"
     if v2 {
-        sql = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('meta','work_items','item_links')"
+        sql = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('meta','work_items','item_links','kanban_boards','kanban_imports','kanban_card_map')"
     }
     var rows List<List<str>> = db.query(sql)
     if rows.len() > 0 {
@@ -286,7 +286,7 @@ fn extra_table_count(db SqliteDb, v2 bool) int {
 }
 
 fn create_v2_tables(db SqliteDb) int {
-    var a int = db.exec("CREATE TABLE IF NOT EXISTS work_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, parent_id INTEGER NOT NULL DEFAULT 0, due_date TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, source_ref TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', rev INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '')")
+    var a int = db.exec("CREATE TABLE IF NOT EXISTS work_items(id INTEGER PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, parent_id INTEGER NOT NULL DEFAULT 0, due_date TEXT NOT NULL DEFAULT '', sort_order INTEGER NOT NULL DEFAULT 0, source_ref TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', rev INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '', board_id TEXT NOT NULL DEFAULT '')")
     if a < 0 {
         return -1
     }
@@ -294,7 +294,59 @@ fn create_v2_tables(db SqliteDb) int {
     if b < 0 {
         return -1
     }
+    var c int = db.exec("CREATE TABLE IF NOT EXISTS kanban_boards(id TEXT PRIMARY KEY, title TEXT NOT NULL, source_board_id TEXT NOT NULL DEFAULT '', source_path TEXT NOT NULL DEFAULT '', snapshot_sha256 TEXT NOT NULL DEFAULT '', imported_at TEXT NOT NULL DEFAULT '')")
+    if c < 0 {
+        return -1
+    }
+    var d int = db.exec("CREATE TABLE IF NOT EXISTS kanban_imports(id INTEGER PRIMARY KEY, source_kind TEXT NOT NULL, source_board_id TEXT NOT NULL, source_path TEXT NOT NULL, snapshot_sha256 TEXT NOT NULL, target_board_id TEXT NOT NULL, card_count INTEGER NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, mapping_json TEXT NOT NULL, created_at TEXT NOT NULL)")
+    if d < 0 {
+        return -1
+    }
+    var e int = db.exec("CREATE TABLE IF NOT EXISTS kanban_card_map(source_board_id TEXT NOT NULL, source_card_id TEXT NOT NULL, item_id INTEGER NOT NULL, snapshot_sha256 TEXT NOT NULL, PRIMARY KEY(source_board_id, source_card_id))")
+    if e < 0 {
+        return -1
+    }
     return 0
+}
+
+fn table_has_column(db SqliteDb, table_name str, col_name str) bool {
+    var rows List<List<str>> = db.query("PRAGMA table_info(" + table_name + ")")
+    var i int = 0
+    for i < rows.len() {
+        var r = rows[i]
+        if r.len() > 1 {
+            if r[1] == col_name {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn ensure_v2_kanban_extensions(db SqliteDb) str {
+    var has_pri bool = table_has_column(db, "work_items", "priority")
+    var has_bid bool = table_has_column(db, "work_items", "board_id")
+    var has_kb bool = table_exists(db, "kanban_boards")
+    var has_ki bool = table_exists(db, "kanban_imports")
+    var has_km bool = table_exists(db, "kanban_card_map")
+    if has_pri && has_bid && has_kb && has_ki && has_km {
+        return ""
+    }
+    if has_pri == false {
+        if db.exec("ALTER TABLE work_items ADD COLUMN priority TEXT NOT NULL DEFAULT ''") < 0 {
+            return "storage_unwritable"
+        }
+    }
+    if has_bid == false {
+        if db.exec("ALTER TABLE work_items ADD COLUMN board_id TEXT NOT NULL DEFAULT ''") < 0 {
+            return "storage_unwritable"
+        }
+    }
+    if create_v2_tables(db) < 0 {
+        return "storage_unwritable"
+    }
+    return ""
 }
 
 /// v1 → v2 可重试升级。
@@ -434,7 +486,7 @@ fn try_recover() str {
 }
 
 /// 每次成功变更后的备份（best-effort：主提交已持久；备份失败不回滚用户数据）。
-fn backup_after_commit(db SqliteDb) {
+pub fn backup_after_commit(db SqliteDb) {
     var bp str = bak_path()
     fs_delete(bp)
     db.exec("VACUUM INTO " + sql_str(bp))
@@ -451,7 +503,7 @@ fn meta_get_on(db SqliteDb, k str) str {
 }
 
 /// 单调 ID 分配器：max(meta.next_id, MAX(work_items.id)+1, 1)。
-fn next_id_on(db SqliteDb) int {
+pub fn next_id_on(db SqliteDb) int {
     var v int = 1
     var mrows List<List<str>> = db.query("SELECT v FROM meta WHERE k='next_id'")
     if mrows.len() > 0 {
@@ -473,7 +525,7 @@ fn next_id_on(db SqliteDb) int {
 }
 
 /// 事务内分配器推进（同事务提交，绝无跨进程重用）
-fn bump_next_id_on(db SqliteDb, used int) int {
+pub fn bump_next_id_on(db SqliteDb, used int) int {
     var nv int = used + 1
     return db.exec("INSERT INTO meta(k, v) VALUES('next_id', " + json.encode(nv) + ") ON CONFLICT(k) DO UPDATE SET v=" + json.encode(nv))
 }
@@ -541,15 +593,18 @@ fn row_to_item_json(row List<str>) str {
     s = s + ",\"source_ref\":" + json.encode(row[7])
     s = s + ",\"notes\":" + json.encode(row[8])
     s = s + ",\"rev\":" + row[9]
+    s = s + ",\"priority\":" + json.encode(row[10])
+    s = s + ",\"board_id\":" + json.encode(row[11])
+    s = s + ",\"updated_at\":" + json.encode(row[12])
     s = s + "}"
     return s
 }
 
-fn item_err(code str, detail str) str {
-    return "{\"ok\":false,\"err_code\":" + json.encode(code) + ",\"err_detail\":" + json.encode(detail) + ",\"item\":{\"id\":-1,\"kind\":\"\",\"title\":\"\",\"status\":\"todo\",\"parent_id\":0,\"due_date\":\"\",\"sort_order\":0,\"source_ref\":\"\",\"notes\":\"\",\"rev\":0}}"
+pub fn item_err(code str, detail str) str {
+    return "{\"ok\":false,\"err_code\":" + json.encode(code) + ",\"err_detail\":" + json.encode(detail) + ",\"item\":{\"id\":-1,\"kind\":\"\",\"title\":\"\",\"status\":\"todo\",\"parent_id\":0,\"due_date\":\"\",\"sort_order\":0,\"source_ref\":\"\",\"notes\":\"\",\"rev\":0,\"priority\":\"\",\"board_id\":\"\",\"updated_at\":\"\"}}"
 }
 
-fn item_ok(item_json str) str {
+pub fn item_ok(item_json str) str {
     return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"item\":" + item_json + "}"
 }
 
@@ -557,8 +612,8 @@ fn items_ok(items_json str, today str, next_id int) str {
     return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"items\":" + items_json + ",\"today\":" + json.encode(today) + ",\"next_id\":" + json.encode(next_id) + "}"
 }
 
-fn read_item(db SqliteDb, id int) str {
-    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev FROM work_items WHERE id=" + json.encode(id))
+pub fn read_item(db SqliteDb, id int) str {
+    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, updated_at FROM work_items WHERE id=" + json.encode(id))
     if rows.len() < 1 {
         return ""
     }
@@ -637,10 +692,10 @@ fn depends_reaches(db SqliteDb, start int, goal_id int) bool {
     return true
 }
 
-/// 列内 ID（升序，可排除某 ID）
-fn column_ids(db SqliteDb, status str, exclude int) []int {
+/// 列内 ID（升序，按 board_id 隔离排序，可排除某 ID）
+fn column_ids(db SqliteDb, status str, board_id str, exclude int) []int {
     var out []int = []
-    var rows List<List<str>> = db.query("SELECT id FROM work_items WHERE status=" + sql_str(status) + " ORDER BY sort_order ASC, id ASC")
+    var rows List<List<str>> = db.query("SELECT id FROM work_items WHERE status=" + sql_str(status) + " AND board_id=" + sql_str(board_id) + " ORDER BY sort_order ASC, id ASC")
     var i int = 0
     for i < rows.len() {
         var row0 = rows[i]
@@ -653,8 +708,8 @@ fn column_ids(db SqliteDb, status str, exclude int) []int {
     return out
 }
 
-fn renumber_column(db SqliteDb, status str) {
-    var ids []int = column_ids(db, status, -1)
+pub fn renumber_column(db SqliteDb, status str, board_id str) {
+    var ids []int = column_ids(db, status, board_id, -1)
     var i int = 0
     for i < ids.len() {
         db.exec("UPDATE work_items SET sort_order=" + json.encode(i) + " WHERE id=" + json.encode(ids[i]))
@@ -662,8 +717,8 @@ fn renumber_column(db SqliteDb, status str) {
     }
 }
 
-fn column_tail(db SqliteDb, status str) int {
-    var rows List<List<str>> = db.query("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM work_items WHERE status=" + sql_str(status))
+pub fn column_tail(db SqliteDb, status str, board_id str) int {
+    var rows List<List<str>> = db.query("SELECT COALESCE(MAX(sort_order), -1) + 1 FROM work_items WHERE status=" + sql_str(status) + " AND board_id=" + sql_str(board_id))
     if rows.len() > 0 {
         var row0 = rows[0]
         return parse_int(row0[0])
@@ -698,7 +753,7 @@ pub fn repo_items() str {
         return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"err_detail\":" + json.encode(sqlite.last_error()) + ",\"items\":[],\"today\":\"\",\"next_id\":0}"
     }
     var db SqliteDb = sqlite.open(db_path())
-    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev FROM work_items ORDER BY sort_order ASC, id ASC")
+    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, updated_at FROM work_items ORDER BY sort_order ASC, id ASC")
     var out str = "["
     var i int = 0
     for i < rows.len() {
@@ -761,7 +816,7 @@ pub fn repo_item_create(kind str, title str, parent_id int, due_date str) str {
         db.exec("ROLLBACK")
         return item_err("cycle_rejected", "parent chain would cycle")
     }
-    var ord int = column_tail(db, "todo")
+    var ord int = column_tail(db, "todo", "")
     var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, created_at, updated_at) VALUES(" + json.encode(id) + ", " + sql_str(kind) + ", " + sql_str(title) + ", 'todo', " + json.encode(parent_id) + ", " + sql_str(due_date) + ", " + json.encode(ord) + ", '', '', 1, datetime('now','localtime'), datetime('now','localtime'))")
     if ins < 0 {
         db.exec("ROLLBACK")
@@ -818,6 +873,11 @@ pub fn repo_item_update(id int, title str, status str, due_date str, parent_id i
         return item_err("not_found", "no work item with the given id")
     }
     var cur_js = json.parse(cur)
+    var cur_sref str = json.as_string(json.get(cur_js, "source_ref"))
+    if cur_sref.starts_with("git:") {
+        db.exec("ROLLBACK")
+        return item_err("source_readonly", "git plan items are read-only")
+    }
     var cur_rev int = json.as_int(json.get(cur_js, "rev"))
     if expected_rev > 0 {
         if cur_rev != expected_rev {
@@ -839,7 +899,8 @@ pub fn repo_item_update(id int, title str, status str, due_date str, parent_id i
             return item_err("cycle_rejected", "parent chain would cycle")
         }
     }
-    var ord int = column_tail(db, status)
+    var cur_bid str = json.as_string(json.get(cur_js, "board_id"))
+    var ord int = column_tail(db, status, cur_bid)
     var cur_status str = json.as_string(json.get(cur_js, "status"))
     if cur_status == status {
         // 同列编辑不动列内位置（只改字段），否则会把条目意外甩到列尾
@@ -856,10 +917,10 @@ pub fn repo_item_update(id int, title str, status str, due_date str, parent_id i
         var lerr str = sqlite.last_error()
         return item_err("storage_unwritable", lerr)
     }
-    renumber_column(db, status)
+    renumber_column(db, status, cur_bid)
     if cur_status != status {
         // 换列：旧列也要压紧，否则会留下空洞并放大 sort_order
-        renumber_column(db, cur_status)
+        renumber_column(db, cur_status, cur_bid)
     }
     if fault() == "commit_fail" {
         db.exec("ROLLBACK")
@@ -902,10 +963,16 @@ pub fn repo_item_move(id int, status str, order int) str {
         return item_err("not_found", "no work item with the given id")
     }
     var cur_js = json.parse(cur)
+    var cur_sref str = json.as_string(json.get(cur_js, "source_ref"))
+    if cur_sref.starts_with("git:") {
+        db.exec("ROLLBACK")
+        return item_err("source_readonly", "git plan items are read-only")
+    }
     var old_status str = json.as_string(json.get(cur_js, "status"))
+    var cur_bid str = json.as_string(json.get(cur_js, "board_id"))
     var cur_rev int = json.as_int(json.get(cur_js, "rev"))
     // 目标列有序 ID（排除自身）后按目标位插入
-    var ids []int = column_ids(db, status, id)
+    var ids []int = column_ids(db, status, cur_bid, id)
     var pos int = order
     if pos < 0 {
         pos = 0
@@ -932,7 +999,7 @@ pub fn repo_item_move(id int, status str, order int) str {
         j = j + 1
     }
     if old_status != status {
-        renumber_column(db, old_status)
+        renumber_column(db, old_status, cur_bid)
     }
     if fault() == "commit_fail" {
         db.exec("ROLLBACK")
@@ -971,7 +1038,13 @@ pub fn repo_item_delete(id int) str {
         return err_detail_envelope("not_found", "no work item with the given id")
     }
     var cur_js = json.parse(cur)
+    var cur_sref str = json.as_string(json.get(cur_js, "source_ref"))
+    if cur_sref.starts_with("git:") {
+        db.exec("ROLLBACK")
+        return err_detail_envelope("source_readonly", "git plan items are read-only")
+    }
     var parent_id int = json.as_int(json.get(cur_js, "parent_id"))
+    var cur_bid str = json.as_string(json.get(cur_js, "board_id"))
     var kids int = db.exec("UPDATE work_items SET parent_id=" + json.encode(parent_id) + " WHERE parent_id=" + json.encode(id))
     if kids < 0 {
         db.exec("ROLLBACK")
@@ -989,7 +1062,7 @@ pub fn repo_item_delete(id int) str {
         return err_envelope("storage_unwritable")
     }
     // 列内压紧在事务内完成（提交后不得再有未提交写入）
-    renumber_column(db, del_status)
+    renumber_column(db, del_status, cur_bid)
     if fault() == "commit_fail" {
         db.exec("ROLLBACK")
         return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=commit_fail (rolled back, no partial state)")
@@ -1163,7 +1236,7 @@ pub fn repo_create(text str) str {
         return err_detail_envelope("fault_injected", "AUTO_TODO_FAULT=write_fail")
     }
     var id int = next_id_on(db)
-    var ord int = column_tail(db, "todo")
+    var ord int = column_tail(db, "todo", "")
     var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, created_at, updated_at) VALUES(" + json.encode(id) + ", 'action', " + sql_str(text) + ", 'todo', 0, '', " + json.encode(ord) + ", '', '', 1, datetime('now','localtime'), datetime('now','localtime'))")
     if ins < 0 {
         db.exec("ROLLBACK")
@@ -1394,4 +1467,177 @@ pub fn repo_status() str {
     s = s + ",\"fault\":" + json.encode(fault())
     s = s + "}"
     return s
+}
+
+// ═══════════════════════════════════════════════════════════
+// 看板扩展（TODO-005：手动板卡片操作与板列表）
+// ═══════════════════════════════════════════════════════════
+
+fn valid_priority(p str) bool {
+    if p == "P0" {
+        return true
+    }
+    if p == "P1" {
+        return true
+    }
+    if p == "P2" {
+        return true
+    }
+    return false
+}
+
+fn norm_manual_col(c str) str {
+    if c == "doing" {
+        return "doing"
+    }
+    if c == "done" {
+        return "done"
+    }
+    return "todo"
+}
+
+pub fn repo_board_card_create(board_id str, title str, column str, detail str, priority str) str {
+    if is_blank_text(title) {
+        return item_err("blank_input", "card title must not be blank")
+    }
+    if is_blank_text(board_id) {
+        return item_err("not_found", "board_id must not be blank")
+    }
+    var pri str = priority
+    if pri == "" {
+        pri = "P2"
+    }
+    if valid_priority(pri) == false {
+        return item_err("invalid_priority", "priority must be P0|P1|P2")
+    }
+    var col str = norm_manual_col(column)
+    var oerr str = open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return item_err(oerr, lerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return item_err("second_writer", "another writer holds the storage lock")
+    }
+    if fault() == "write_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=write_fail")
+    }
+    var brows List<List<str>> = db.query("SELECT id FROM kanban_boards WHERE id=" + sql_str(board_id))
+    if brows.len() < 1 {
+        db.exec("ROLLBACK")
+        var nf_msg str = "manual board not found: " + board_id
+        return item_err("not_found", nf_msg)
+    }
+    var id int = next_id_on(db)
+    var ord int = column_tail(db, col, board_id)
+    var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, created_at, updated_at, priority, board_id) VALUES(" + json.encode(id) + ", 'action', " + sql_str(title) + ", " + sql_str(col) + ", 0, '', " + json.encode(ord) + ", " + sql_str("kanban:manual:" + board_id + ":native-" + json.encode(id)) + ", " + sql_str(detail) + ", 1, datetime('now','localtime'), datetime('now','localtime'), " + sql_str(pri) + ", " + sql_str(board_id) + ")")
+    if ins < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    if bump_next_id_on(db, id) < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    if fault() == "commit_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=commit_fail")
+    }
+    if db.exec("COMMIT") < 0 {
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    backup_after_commit(db)
+    return item_ok(read_item(db, id))
+}
+
+pub fn repo_board_card_update(board_id str, id int, title str, detail str, priority str, expected_rev int) str {
+    if is_blank_text(title) {
+        return item_err("blank_input", "card title must not be blank")
+    }
+    var pri str = priority
+    if pri == "" {
+        pri = "P2"
+    }
+    if valid_priority(pri) == false {
+        return item_err("invalid_priority", "priority must be P0|P1|P2")
+    }
+    var oerr str = open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return item_err(oerr, lerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return item_err("second_writer", "another writer holds the storage lock")
+    }
+    var cur str = read_item(db, id)
+    if cur == "" {
+        db.exec("ROLLBACK")
+        return item_err("not_found", "no work item with the given id")
+    }
+    var cur_js = json.parse(cur)
+    var cur_sref str = json.as_string(json.get(cur_js, "source_ref"))
+    if cur_sref.starts_with("git:") {
+        db.exec("ROLLBACK")
+        return item_err("source_readonly", "git plan items are read-only")
+    }
+    var cur_bid str = json.as_string(json.get(cur_js, "board_id"))
+    if board_id != "" {
+        if cur_bid != board_id {
+            db.exec("ROLLBACK")
+            return item_err("not_found", "card does not belong to board")
+        }
+    }
+    var cur_rev int = json.as_int(json.get(cur_js, "rev"))
+    if expected_rev > 0 {
+        if cur_rev != expected_rev {
+            db.exec("ROLLBACK")
+            return item_err("stale_revision", "work item changed since it was loaded")
+        }
+    }
+    var nrev int = cur_rev + 1
+    var upd int = db.exec("UPDATE work_items SET title=" + sql_str(title) + ", notes=" + sql_str(detail) + ", priority=" + sql_str(pri) + ", rev=" + json.encode(nrev) + ", updated_at=datetime('now','localtime') WHERE id=" + json.encode(id))
+    if upd < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    if db.exec("COMMIT") < 0 {
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    backup_after_commit(db)
+    return item_ok(read_item(db, id))
+}
+
+pub fn repo_native_boards() str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        return "[]"
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var rows List<List<str>> = db.query("SELECT id, title, source_path, snapshot_sha256 FROM kanban_boards ORDER BY id ASC")
+    var out str = "["
+    var i int = 0
+    for i < rows.len() {
+        var r = rows[i]
+        var cnt_rows List<List<str>> = db.query("SELECT COUNT(*) FROM work_items WHERE board_id=" + sql_str(r[0]))
+        var cnt int = 0
+        if cnt_rows.len() > 0 {
+            var cr = cnt_rows[0]
+            cnt = parse_int(cr[0])
+        }
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + "{\"id\":" + json.encode(r[0]) + ",\"title\":" + json.encode(r[1]) + ",\"kind\":\"manual_native\",\"source_state\":\"ok\",\"source_root\":" + json.encode(r[2]) + ",\"source_error\":\"\",\"card_count\":" + json.encode(cnt) + ",\"archived_count\":0,\"diag_count\":0}"
+        i = i + 1
+    }
+    out = out + "]"
+    return out
 }

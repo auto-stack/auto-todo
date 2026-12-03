@@ -1,0 +1,551 @@
+// kanban_migrate.at — AutoKanban 手动板一次性导入、映射与对账回执（TODO-005 T-02）。
+//
+// 不写 use auto.fs / use auto.hash（a2r 约定：直接调用 fs.* / hash.*，
+// 否则生成错误的 crate:: 导入）。
+
+use auto.env
+use auto.json
+use auto.sqlite
+use repository
+
+fn sql_str(s str) str {
+    return "'" + s.replace("'", "''") + "'"
+}
+
+fn parse_int(s str) int {
+    var r int = 0
+    var neg bool = false
+    var i int = 0
+    var n int = s.len()
+    if n > 0 {
+        var c0 int = s.char_at(0)
+        if c0 == 45 {
+            neg = true
+            i = 1
+        }
+    }
+    for i < n {
+        var cp int = s.char_at(i)
+        if cp >= 48 && cp <= 57 {
+            r = r * 10 + cp - 48
+        }
+        i = i + 1
+    }
+    if neg {
+        r = 0 - r
+    }
+    return r
+}
+
+fn is_blank_text(s str) bool {
+    return s.trim() == ""
+}
+
+fn dirname_of(path str) str {
+    var i int = path.len() - 1
+    for i >= 0 {
+        var ch int = path.char_at(i)
+        if ch == 47 || ch == 92 {
+            return path.sub(0, i)
+        }
+        i = i - 1
+    }
+    return ""
+}
+
+pub fn resolve_boards_path(override_path str) str {
+    if override_path != "" {
+        return override_path
+    }
+    var env_p str = env.get("AUTO_KANBAN_BOARDS")
+    if env_p != "" {
+        return env_p
+    }
+    if fs.exists("../auto-kanban/boards.json") {
+        return "../auto-kanban/boards.json"
+    }
+    if fs.exists("D:/autostack/auto-kanban/boards.json") {
+        return "D:/autostack/auto-kanban/boards.json"
+    }
+    return ""
+}
+
+pub fn resolve_manual_path(override_path str, boards_path str) str {
+    if override_path != "" {
+        return override_path
+    }
+    var env_p str = env.get("AUTO_KANBAN_DATA")
+    if env_p != "" {
+        return env_p
+    }
+    if boards_path != "" {
+        var bdir str = dirname_of(boards_path)
+        if bdir != "" {
+            var cand str = bdir + "/data/manual.json"
+            if fs.exists(cand) {
+                return cand
+            }
+        }
+    }
+    if fs.exists("../auto-kanban/data/manual.json") {
+        return "../auto-kanban/data/manual.json"
+    }
+    if fs.exists("D:/autostack/auto-kanban/data/manual.json") {
+        return "D:/autostack/auto-kanban/data/manual.json"
+    }
+    return ""
+}
+
+fn col_weight(c str) int {
+    if c == "todo" {
+        return 0
+    }
+    if c == "doing" {
+        return 1
+    }
+    if c == "done" {
+        return 2
+    }
+    return 9
+}
+
+fn valid_manual_col(c str) bool {
+    if c == "todo" {
+        return true
+    }
+    if c == "doing" {
+        return true
+    }
+    if c == "done" {
+        return true
+    }
+    return false
+}
+
+fn valid_pri(p str) bool {
+    if p == "" {
+        return true
+    }
+    if p == "P0" {
+        return true
+    }
+    if p == "P1" {
+        return true
+    }
+    if p == "P2" {
+        return true
+    }
+    return false
+}
+
+fn receipt_err(code str, detail str, diff_json str) str {
+    return "{\"ok\":false,\"err_code\":" + json.encode(code) + ",\"err_detail\":" + json.encode(detail) + ",\"replayed\":false,\"diff_json\":" + json.encode(diff_json) + ",\"receipt\":{\"id\":0,\"source_board_id\":\"\",\"target_board_id\":\"\",\"source_path\":\"\",\"snapshot_sha256\":\"\",\"card_count\":0,\"status\":\"failed\",\"detail\":" + json.encode(detail) + ",\"mapping_json\":\"[]\",\"created_at\":\"\"}}"
+}
+
+fn receipt_ok(replayed bool, id int, sbid str, tbid str, spath str, sha str, cnt int, status str, detail str, map_json str, created str) str {
+    var r str = "{\"id\":" + json.encode(id)
+    r = r + ",\"source_board_id\":" + json.encode(sbid)
+    r = r + ",\"target_board_id\":" + json.encode(tbid)
+    r = r + ",\"source_path\":" + json.encode(spath)
+    r = r + ",\"snapshot_sha256\":" + json.encode(sha)
+    r = r + ",\"card_count\":" + json.encode(cnt)
+    r = r + ",\"status\":" + json.encode(status)
+    r = r + ",\"detail\":" + json.encode(detail)
+    r = r + ",\"mapping_json\":" + json.encode(map_json)
+    r = r + ",\"created_at\":" + json.encode(created)
+    r = r + "}"
+    var rep_s str = "false"
+    if replayed {
+        rep_s = "true"
+    }
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":" + rep_s + ",\"diff_json\":\"\",\"receipt\":" + r + "}"
+}
+
+fn str_in_list(xs []str, target str) bool {
+    var i int = 0
+    for i < xs.len() {
+        if xs[i] == target {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// 从 boards.json 读取首个 kind=="manual" 的默认 id 与 title。
+fn find_manual_board_meta(boards_path str, req_id str, req_title str) []str {
+    var bid str = req_id
+    var btitle str = req_title
+    if boards_path != "" && fs.exists(boards_path) && fs.is_dir(boards_path) == false {
+        var raw str = fs.read_text(boards_path)
+        var parsed = json.parse(raw)
+        var arr = json.get(parsed, "boards")
+        if json.encode(arr).starts_with("[") {
+            var n int = json.len(arr)
+            var i int = 0
+            for i < n {
+                var el = json.get_at(arr, i)
+                var k str = json.as_string(json.get(el, "kind"))
+                if k == "manual" {
+                    var eid str = json.as_string(json.get(el, "id"))
+                    var etitle str = json.as_string(json.get(el, "title"))
+                    if bid == "" || bid == eid {
+                        if bid == "" {
+                            bid = eid
+                        }
+                        if btitle == "" {
+                            btitle = etitle
+                        }
+                    }
+                }
+                i = i + 1
+            }
+        }
+    }
+    if bid == "" {
+        bid = "manual"
+    }
+    if btitle == "" {
+        btitle = "普通看板"
+    }
+    var out []str = [bid, btitle]
+    return out
+}
+
+/// 一次性导入手动板快照。校验全量通过后单事务写入；同快照重试返回原映射。
+pub fn import_manual_board(board_id str, board_title str, boards_path_ov str, manual_path_ov str) str {
+    var bpath str = resolve_boards_path(boards_path_ov)
+    var meta []str = find_manual_board_meta(bpath, board_id, board_title)
+    var bid str = meta[0]
+    var btitle str = meta[1]
+    var mpath str = resolve_manual_path(manual_path_ov, bpath)
+    if mpath == "" || fs.exists(mpath) == false || fs.is_dir(mpath) {
+        var msg str = "manual board source file not found: " + mpath
+        return receipt_err("source_not_found", msg, "")
+    }
+    var snap_sha str = hash.file_sha256(mpath)
+    var raw str = fs.read_text(mpath)
+    var parsed = json.parse(raw)
+    var arr = json.get(parsed, "cards")
+    if json.encode(arr).starts_with("[") == false {
+        return receipt_err("invalid_source", "manual source must be JSON object with cards array", "")
+    }
+    var n int = json.len(arr)
+    var c_ids []str = []
+    var c_titles []str = []
+    var c_details []str = []
+    var c_cols []str = []
+    var c_pris []str = []
+    var c_orders []int = []
+    var c_upds []str = []
+    var i int = 0
+    for i < n {
+        var el = json.get_at(arr, i)
+        if json.encode(el).starts_with("{") == false {
+            return receipt_err("invalid_source", "card entry must be object", "")
+        }
+        var cid str = json.as_string(json.get(el, "id"))
+        if is_blank_text(cid) {
+            return receipt_err("invalid_source", "card id must not be blank", "")
+        }
+        if str_in_list(c_ids, cid) {
+            var msg str = "duplicate source card id: " + cid
+            return receipt_err("duplicate_card_id", msg, "")
+        }
+        var title str = json.as_string(json.get(el, "title"))
+        if is_blank_text(title) {
+            var msg str = "card title must not be blank for " + cid
+            return receipt_err("invalid_source", msg, "")
+        }
+        var col str = json.as_string(json.get(el, "column"))
+        if valid_manual_col(col) == false {
+            var msg str = "invalid column '" + col + "' for " + cid
+            return receipt_err("invalid_source", msg, "")
+        }
+        var pri str = json.as_string(json.get(el, "priority"))
+        if valid_pri(pri) == false {
+            var msg str = "invalid priority '" + pri + "' for " + cid
+            return receipt_err("invalid_source", msg, "")
+        }
+        if pri == "" {
+            pri = "P2"
+        }
+        var ord int = 0
+        var ov = json.get(el, "order")
+        var ovs str = json.encode(ov)
+        if ovs != "null" {
+            if ovs == "" || ovs.starts_with("\"") || ovs == "true" || ovs == "false" || ovs.starts_with("[") || ovs.starts_with("{") {
+                var msg str = "card order must be integer for " + cid
+                return receipt_err("invalid_source", msg, "")
+            }
+            ord = json.as_int(ov)
+        }
+        var det str = json.as_string(json.get(el, "detail"))
+        var upd str = json.as_string(json.get(el, "updated_at"))
+        c_ids.push(cid)
+        c_titles.push(title)
+        c_details.push(det)
+        c_cols.push(col)
+        c_pris.push(pri)
+        c_orders.push(ord)
+        c_upds.push(upd)
+        i = i + 1
+    }
+    // 按 (col_weight, order, input_index) 稳定排序
+    var sorted_idx []int = []
+    var used []int = []
+    var k int = 0
+    for k < n {
+        var best int = -1
+        var j int = 0
+        for j < n {
+            var skip bool = false
+            var u int = 0
+            for u < used.len() {
+                if used[u] == j {
+                    skip = true
+                }
+                u = u + 1
+            }
+            if skip == false {
+                if best < 0 {
+                    best = j
+                } else {
+                    var cj str = c_cols[j]
+                    var cb str = c_cols[best]
+                    var wj int = col_weight(cj)
+                    var wb int = col_weight(cb)
+                    if wj < wb {
+                        best = j
+                    } else if wj == wb && c_orders[j] < c_orders[best] {
+                        best = j
+                    }
+                }
+            }
+            j = j + 1
+        }
+        if best >= 0 {
+            sorted_idx.push(best)
+            used.push(best)
+        }
+        k = k + 1
+    }
+
+    var oerr str = repository.open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return receipt_err(oerr, lerr, "")
+    }
+    var db SqliteDb = sqlite.open(repository.db_path())
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return receipt_err("second_writer", "another writer holds the storage lock", "")
+    }
+    if repository.fault() == "write_fail" {
+        db.exec("ROLLBACK")
+        return receipt_err("fault_injected", "AUTO_TODO_FAULT=write_fail", "")
+    }
+    // 查既有导入回执（幂等重放 vs 快照变更差异提示）
+    var prev_rows List<List<str>> = db.query("SELECT id, source_board_id, target_board_id, source_path, snapshot_sha256, card_count, status, detail, mapping_json, created_at FROM kanban_imports WHERE source_board_id=" + sql_str(bid) + " AND status='committed' ORDER BY id DESC LIMIT 1")
+    if prev_rows.len() > 0 {
+        var pr = prev_rows[0]
+        var p0 str = pr[0]
+        var p1 str = pr[1]
+        var p2 str = pr[2]
+        var p3 str = pr[3]
+        var p4 str = pr[4]
+        var p5 str = pr[5]
+        var p6 str = pr[6]
+        var p7 str = pr[7]
+        var p8 str = pr[8]
+        var p9 str = pr[9]
+        if p4 == snap_sha {
+            db.exec("ROLLBACK")
+            return receipt_ok(true, parse_int(p0), p1, p2, p3, p4, parse_int(p5), p6, p7, p8, p9)
+        }
+        // 快照已变化：输出可对账差异（added / removed / existing）
+        var map_rows List<List<str>> = db.query("SELECT source_card_id FROM kanban_card_map WHERE source_board_id=" + sql_str(bid))
+        var prev_ids []str = []
+        var m int = 0
+        for m < map_rows.len() {
+            var mr = map_rows[m]
+            prev_ids.push(mr[0])
+            m = m + 1
+        }
+        var added str = "["
+        var ac int = 0
+        var existing str = "["
+        var ec int = 0
+        var ai int = 0
+        for ai < c_ids.len() {
+            var cid_a str = c_ids[ai]
+            if str_in_list(prev_ids, cid_a) {
+                if ec > 0 {
+                    existing = existing + ","
+                }
+                existing = existing + json.encode(cid_a)
+                ec = ec + 1
+            } else {
+                if ac > 0 {
+                    added = added + ","
+                }
+                added = added + json.encode(cid_a)
+                ac = ac + 1
+            }
+            ai = ai + 1
+        }
+        added = added + "]"
+        existing = existing + "]"
+        var removed str = "["
+        var rc int = 0
+        var ri int = 0
+        for ri < prev_ids.len() {
+            var pid_r str = prev_ids[ri]
+            if str_in_list(c_ids, pid_r) == false {
+                if rc > 0 {
+                    removed = removed + ","
+                }
+                removed = removed + json.encode(pid_r)
+                rc = rc + 1
+            }
+            ri = ri + 1
+        }
+        removed = removed + "]"
+        var diff str = "{\"prev_sha256\":" + json.encode(p4) + ",\"new_sha256\":" + json.encode(snap_sha) + ",\"added_ids\":" + added + ",\"removed_ids\":" + removed + ",\"existing_ids\":" + existing + "}"
+        db.exec("ROLLBACK")
+        return receipt_err("snapshot_changed", "source snapshot changed since previous import", diff)
+    }
+
+    var up_b int = db.exec("INSERT INTO kanban_boards(id, title, source_board_id, source_path, snapshot_sha256, imported_at) VALUES(" + sql_str(bid) + ", " + sql_str(btitle) + ", " + sql_str(bid) + ", " + sql_str(mpath) + ", " + sql_str(snap_sha) + ", datetime('now','localtime')) ON CONFLICT(id) DO UPDATE SET title=" + sql_str(btitle) + ", source_path=" + sql_str(mpath) + ", snapshot_sha256=" + sql_str(snap_sha) + ", imported_at=datetime('now','localtime')")
+    if up_b < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return receipt_err("storage_unwritable", lerr, "")
+    }
+
+    var next_id_val int = 1
+    var ni_rows List<List<str>> = db.query("SELECT v FROM meta WHERE k='next_id'")
+    if ni_rows.len() > 0 {
+        var nir = ni_rows[0]
+        var nic int = parse_int(nir[0])
+        if nic > next_id_val {
+            next_id_val = nic
+        }
+    }
+    var mx_rows List<List<str>> = db.query("SELECT COALESCE(MAX(id), 0) FROM work_items")
+    if mx_rows.len() > 0 {
+        var mxr = mx_rows[0]
+        var mxv int = parse_int(mxr[0]) + 1
+        if mxv > next_id_val {
+            next_id_val = mxv
+        }
+    }
+
+    var ord_todo int = 0
+    var ord_doing int = 0
+    var ord_done int = 0
+    var map_json str = "["
+    var si int = 0
+    for si < sorted_idx.len() {
+        var idx int = sorted_idx[si]
+        var cid str = c_ids[idx]
+        var title str = c_titles[idx]
+        var det str = c_details[idx]
+        var col str = c_cols[idx]
+        var pri str = c_pris[idx]
+        var upd str = c_upds[idx]
+        var comp_ord int = 0
+        if col == "todo" {
+            comp_ord = ord_todo
+            ord_todo = ord_todo + 1
+        } else if col == "doing" {
+            comp_ord = ord_doing
+            ord_doing = ord_doing + 1
+        } else {
+            comp_ord = ord_done
+            ord_done = ord_done + 1
+        }
+        var item_id int = next_id_val
+        next_id_val = next_id_val + 1
+        var sref str = "kanban:manual:" + bid + ":" + cid
+        var ts_expr str = "datetime('now','localtime')"
+        if upd != "" {
+            ts_expr = sql_str(upd)
+        }
+        var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, created_at, updated_at, priority, board_id) VALUES(" + json.encode(item_id) + ", 'action', " + sql_str(title) + ", " + sql_str(col) + ", 0, '', " + json.encode(comp_ord) + ", " + sql_str(sref) + ", " + sql_str(det) + ", 1, " + ts_expr + ", " + ts_expr + ", " + sql_str(pri) + ", " + sql_str(bid) + ")")
+        if ins < 0 {
+            db.exec("ROLLBACK")
+            var lerr str = sqlite.last_error()
+            return receipt_err("storage_unwritable", lerr, "")
+        }
+        if db.exec("INSERT INTO meta(k, v) VALUES('next_id', " + json.encode(next_id_val) + ") ON CONFLICT(k) DO UPDATE SET v=" + json.encode(next_id_val)) < 0 {
+            db.exec("ROLLBACK")
+            var lerr str = sqlite.last_error()
+            return receipt_err("storage_unwritable", lerr, "")
+        }
+        var mins int = db.exec("INSERT INTO kanban_card_map(source_board_id, source_card_id, item_id, snapshot_sha256) VALUES(" + sql_str(bid) + ", " + sql_str(cid) + ", " + json.encode(item_id) + ", " + sql_str(snap_sha) + ")")
+        if mins < 0 {
+            db.exec("ROLLBACK")
+            var lerr str = sqlite.last_error()
+            return receipt_err("storage_unwritable", lerr, "")
+        }
+        if si > 0 {
+            map_json = map_json + ","
+        }
+        map_json = map_json + "{\"source_card_id\":" + json.encode(cid) + ",\"item_id\":" + json.encode(item_id) + ",\"column\":" + json.encode(col) + ",\"sort_order\":" + json.encode(comp_ord) + ",\"priority\":" + json.encode(pri) + ",\"title\":" + json.encode(title) + "}"
+        si = si + 1
+    }
+    map_json = map_json + "]"
+
+    var rec_id int = 1
+    var rrows List<List<str>> = db.query("SELECT COALESCE(MAX(id), 0) FROM kanban_imports")
+    if rrows.len() > 0 {
+        var rr0 = rrows[0]
+        var rr0_0 str = rr0[0]
+        rec_id = parse_int(rr0_0) + 1
+    }
+    var detail_s str = "imported " + json.encode(n) + " cards"
+    var r_ins int = db.exec("INSERT INTO kanban_imports(id, source_kind, source_board_id, source_path, snapshot_sha256, target_board_id, card_count, status, detail, mapping_json, created_at) VALUES(" + json.encode(rec_id) + ", 'manual', " + sql_str(bid) + ", " + sql_str(mpath) + ", " + sql_str(snap_sha) + ", " + sql_str(bid) + ", " + json.encode(n) + ", 'committed', " + sql_str(detail_s) + ", " + sql_str(map_json) + ", datetime('now','localtime'))")
+    if r_ins < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return receipt_err("storage_unwritable", lerr, "")
+    }
+    if repository.fault() == "commit_fail" {
+        db.exec("ROLLBACK")
+        return receipt_err("fault_injected", "AUTO_TODO_FAULT=commit_fail (rolled back, no partial state)", "")
+    }
+    if db.exec("COMMIT") < 0 {
+        var lerr str = sqlite.last_error()
+        return receipt_err("storage_unwritable", lerr, "")
+    }
+    var cr_rows List<List<str>> = db.query("SELECT created_at FROM kanban_imports WHERE id=" + json.encode(rec_id))
+    var created_at str = ""
+    if cr_rows.len() > 0 {
+        var crr = cr_rows[0]
+        created_at = crr[0]
+    }
+    repository.backup_after_commit(db)
+    return receipt_ok(false, rec_id, bid, bid, mpath, snap_sha, n, "committed", detail_s, map_json, created_at)
+}
+
+pub fn list_receipts() str {
+    var oerr str = repository.open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"err_detail\":" + json.encode(lerr) + ",\"receipts\":[]}"
+    }
+    var db SqliteDb = sqlite.open(repository.db_path())
+    var rows List<List<str>> = db.query("SELECT id, source_board_id, target_board_id, source_path, snapshot_sha256, card_count, status, detail, mapping_json, created_at FROM kanban_imports ORDER BY id DESC")
+    var out str = "["
+    var i int = 0
+    for i < rows.len() {
+        var r = rows[i]
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + "{\"id\":" + r[0] + ",\"source_board_id\":" + json.encode(r[1]) + ",\"target_board_id\":" + json.encode(r[2]) + ",\"source_path\":" + json.encode(r[3]) + ",\"snapshot_sha256\":" + json.encode(r[4]) + ",\"card_count\":" + r[5] + ",\"status\":" + json.encode(r[6]) + ",\"detail\":" + json.encode(r[7]) + ",\"mapping_json\":" + json.encode(r[8]) + ",\"created_at\":" + json.encode(r[9]) + "}"
+        i = i + 1
+    }
+    out = out + "]"
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"receipts\":" + out + "}"
+}

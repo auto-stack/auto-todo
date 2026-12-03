@@ -7,7 +7,11 @@
 
 use api: Todo, LoadResult, MutationResult, WorkItem, ItemsResult, ItemResult
 use api: ItemLink, LinksResult, LinkResult
+use api: BoardSummary, BoardsResult, ImportReceipt, ImportReceiptResult, ReceiptsResult
+use api: GitCard, GitNode, GitLink, GitDiag, GitBoardResult, SourceDocResult
 use repository
+use kanban_migrate
+use git_plans
 use probe
 
 fn todo_of(js str) Todo {
@@ -105,6 +109,9 @@ fn item_of(js str) WorkItem {
         source_ref: json.as_string(json.get(it, "source_ref")),
         notes: json.as_string(json.get(it, "notes")),
         rev: json.as_int(json.get(it, "rev")),
+        priority: json.as_string(json.get(it, "priority")),
+        board_id: json.as_string(json.get(it, "board_id")),
+        updated_at: json.as_string(json.get(it, "updated_at")),
     }
     return w
 }
@@ -245,4 +252,264 @@ pub fn probe_rollback() str {
 
 pub fn probe_escape() str {
     return probe.escape_probe()
+}
+
+// ═══════════════════════════════════════════════════════════
+// 看板迁移与 Git 只读计划板（TODO-005）
+// ═══════════════════════════════════════════════════════════
+
+pub fn list_boards() BoardsResult {
+    var js str = git_plans.list_all_boards()
+    var it = json.parse(js)
+    var boards []BoardSummary = []
+    var arr = json.get(it, "boards")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var el = json.get_at(arr, i)
+        var b BoardSummary = BoardSummary {
+            id: json.as_string(json.get(el, "id")),
+            title: json.as_string(json.get(el, "title")),
+            kind: json.as_string(json.get(el, "kind")),
+            source_state: json.as_string(json.get(el, "source_state")),
+            source_root: json.as_string(json.get(el, "source_root")),
+            source_error: json.as_string(json.get(el, "source_error")),
+            card_count: json.as_int(json.get(el, "card_count")),
+            archived_count: json.as_int(json.get(el, "archived_count")),
+            diag_count: json.as_int(json.get(el, "diag_count")),
+        }
+        boards.push(b)
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r BoardsResult = BoardsResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        boards: boards,
+    }
+    return r
+}
+
+fn receipt_of(el JsonValue) ImportReceipt {
+    var r ImportReceipt = ImportReceipt {
+        id: json.as_int(json.get(el, "id")),
+        source_board_id: json.as_string(json.get(el, "source_board_id")),
+        target_board_id: json.as_string(json.get(el, "target_board_id")),
+        source_path: json.as_string(json.get(el, "source_path")),
+        snapshot_sha256: json.as_string(json.get(el, "snapshot_sha256")),
+        card_count: json.as_int(json.get(el, "card_count")),
+        status: json.as_string(json.get(el, "status")),
+        detail: json.as_string(json.get(el, "detail")),
+        mapping_json: json.as_string(json.get(el, "mapping_json")),
+        created_at: json.as_string(json.get(el, "created_at")),
+    }
+    return r
+}
+
+pub fn import_manual_board(board_id str, board_title str, boards_path str, manual_path str) ImportReceiptResult {
+    var js str = kanban_migrate.import_manual_board(board_id, board_title, boards_path, manual_path)
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var rep_txt str = json.encode(json.get(it, "replayed"))
+    var rec_v = json.get(it, "receipt")
+    var r ImportReceiptResult = ImportReceiptResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        replayed: rep_txt == "true",
+        receipt: receipt_of(rec_v),
+        diff_json: json.as_string(json.get(it, "diff_json")),
+    }
+    return r
+}
+
+pub fn list_import_receipts() ReceiptsResult {
+    var js str = kanban_migrate.list_receipts()
+    var it = json.parse(js)
+    var recs []ImportReceipt = []
+    var arr = json.get(it, "receipts")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var el = json.get_at(arr, i)
+        recs.push(receipt_of(el))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ReceiptsResult = ReceiptsResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        receipts: recs,
+    }
+    return r
+}
+
+fn parse_int(s str) int {
+    var r int = 0
+    var neg bool = false
+    var i int = 0
+    var n int = s.len()
+    if n > 0 {
+        var c0 int = s.char_at(0)
+        if c0 == 45 {
+            neg = true
+            i = 1
+        }
+    }
+    for i < n {
+        var cp int = s.char_at(i)
+        if cp >= 48 && cp <= 57 {
+            r = r * 10 + cp - 48
+        }
+        i = i + 1
+    }
+    if neg {
+        r = 0 - r
+    }
+    return r
+}
+
+pub fn create_board_card(board_id str, title str, column str, detail str, priority str) ItemResult {
+    if git_plans.is_git_board(board_id) {
+        var errj str = repository.item_err("source_readonly", "git plan board is read-only")
+        return item_result_of(errj)
+    }
+    var rj str = repository.repo_board_card_create(board_id, title, column, detail, priority)
+    return item_result_of(rj)
+}
+
+pub fn update_board_card(board_id str, cid str, title str, detail str, priority str, expected_rev int) ItemResult {
+    if git_plans.is_git_board(board_id) {
+        var errj str = repository.item_err("source_readonly", "git plan board is read-only")
+        return item_result_of(errj)
+    }
+    var iid int = parse_int(cid)
+    var rj str = repository.repo_board_card_update(board_id, iid, title, detail, priority, expected_rev)
+    return item_result_of(rj)
+}
+
+pub fn move_board_card(board_id str, cid str, column str, order int) ItemResult {
+    if git_plans.is_git_board(board_id) {
+        var errj str = repository.item_err("source_readonly", "git plan board is read-only")
+        return item_result_of(errj)
+    }
+    var iid int = parse_int(cid)
+    var rj str = repository.repo_item_move(iid, column, order)
+    return item_result_of(rj)
+}
+
+pub fn delete_board_card(board_id str, cid str) MutationResult {
+    if git_plans.is_git_board(board_id) {
+        var merr str = "{\"ok\":false,\"err_code\":\"source_readonly\",\"err_detail\":\"git plan board is read-only\",\"todo\":{\"id\":-1,\"text\":\"\",\"done\":false},\"count\":0}"
+        return mutation_of(merr)
+    }
+    var iid int = parse_int(cid)
+    var rj str = repository.repo_item_delete(iid)
+    return mutation_of(rj)
+}
+
+pub fn get_git_board(board_id str) GitBoardResult {
+    var js str = git_plans.scan_git_board(board_id)
+    var it = json.parse(js)
+    var cards []GitCard = []
+    var carr = json.get(it, "cards")
+    var cn int = json.len(carr)
+    for i in 0..cn {
+        var el = json.get_at(carr, i)
+        var arch_txt str = json.encode(json.get(el, "archived"))
+        var dup_txt str = json.encode(json.get(el, "duplicate"))
+        var c GitCard = GitCard {
+            stable_id: json.as_string(json.get(el, "stable_id")),
+            plan_id: json.as_string(json.get(el, "plan_id")),
+            title: json.as_string(json.get(el, "title")),
+            column: json.as_string(json.get(el, "column")),
+            badge: json.as_string(json.get(el, "badge")),
+            archive_outcome: json.as_string(json.get(el, "archive_outcome")),
+            current_step: json.as_int(json.get(el, "current_step")),
+            total_steps: json.as_int(json.get(el, "total_steps")),
+            progress: json.as_string(json.get(el, "progress")),
+            updated_at: json.as_string(json.get(el, "updated_at")),
+            archived: arch_txt == "true",
+            rel_path: json.as_string(json.get(el, "rel_path")),
+            abs_path: json.as_string(json.get(el, "abs_path")),
+            duplicate: dup_txt == "true",
+        }
+        cards.push(c)
+    }
+    var nodes []GitNode = []
+    var narr = json.get(it, "nodes")
+    var nn int = json.len(narr)
+    for ni in 0..nn {
+        var nel = json.get_at(narr, ni)
+        var nd GitNode = GitNode {
+            stable_id: json.as_string(json.get(nel, "stable_id")),
+            parent_id: json.as_string(json.get(nel, "parent_id")),
+            kind: json.as_string(json.get(nel, "kind")),
+            title: json.as_string(json.get(nel, "title")),
+            status: json.as_string(json.get(nel, "status")),
+            badge: json.as_string(json.get(nel, "badge")),
+            progress: json.as_string(json.get(nel, "progress")),
+            rel_path: json.as_string(json.get(nel, "rel_path")),
+            anchor: json.as_string(json.get(nel, "anchor")),
+            line_no: json.as_int(json.get(nel, "line_no")),
+        }
+        nodes.push(nd)
+    }
+    var links []GitLink = []
+    var larr = json.get(it, "links")
+    var ln int = json.len(larr)
+    for li in 0..ln {
+        var lel = json.get_at(larr, li)
+        var lk GitLink = GitLink {
+            from_id: json.as_string(json.get(lel, "from_id")),
+            to_id: json.as_string(json.get(lel, "to_id")),
+            kind: json.as_string(json.get(lel, "kind")),
+        }
+        links.push(lk)
+    }
+    var diags []GitDiag = []
+    var darr = json.get(it, "diagnostics")
+    var dn int = json.len(darr)
+    for di in 0..dn {
+        var del = json.get_at(darr, di)
+        var dg GitDiag = GitDiag {
+            kind: json.as_string(json.get(del, "kind")),
+            stable_id: json.as_string(json.get(del, "stable_id")),
+            detail: json.as_string(json.get(del, "detail")),
+        }
+        diags.push(dg)
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r GitBoardResult = GitBoardResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        board_id: json.as_string(json.get(it, "board_id")),
+        title: json.as_string(json.get(it, "title")),
+        state: json.as_string(json.get(it, "state")),
+        source_root: json.as_string(json.get(it, "source_root")),
+        source_error: json.as_string(json.get(it, "source_error")),
+        count_active: json.as_int(json.get(it, "count_active")),
+        count_archived: json.as_int(json.get(it, "count_archived")),
+        cards: cards,
+        nodes: nodes,
+        links: links,
+        diagnostics: diags,
+    }
+    return r
+}
+
+pub fn get_git_source(board_id str, rel_path str) SourceDocResult {
+    var js str = git_plans.read_git_source(board_id, rel_path)
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r SourceDocResult = SourceDocResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        board_id: json.as_string(json.get(it, "board_id")),
+        rel_path: json.as_string(json.get(it, "rel_path")),
+        abs_path: json.as_string(json.get(it, "abs_path")),
+        content: json.as_string(json.get(it, "content")),
+        line_count: json.as_int(json.get(it, "line_count")),
+    }
+    return r
 }

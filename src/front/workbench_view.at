@@ -15,7 +15,7 @@
 // `TypeError: Cannot read properties of undefined (reading 'value')`。
 // 故这里统一用 all_items / all_links / open_ids / scope_key / today_str。
 
-use types: WorkItem, ItemLink, TreeRow, BoardRow, ListRow
+use types: WorkItem, ItemLink, TreeRow, BoardRow, ListRow, GitNode, GitLink, GitTreeRow
 
 /// 关系标签：把与 id 相关的边渲染成「→ 标题、← 标题」。
 pub fn link_label(all_items []WorkItem, all_links []ItemLink, id int, kind str) str {
@@ -387,6 +387,9 @@ pub fn build_board(all_items []WorkItem, scope_key str, today_str str) []BoardRo
                 col: it.status,
                 pos: pos,
                 due_label: it.due_date,
+                priority: it.priority,
+                notes: it.notes,
+                updated_at: it.updated_at,
             }
             rows.push(b)
         }
@@ -428,4 +431,198 @@ pub fn build_list(all_items []WorkItem, scope_key str, today_str str) []ListRow 
         i = i + 1
     }
     return rows
+}
+
+/// 原生手动板行派生（按 board_key 过滤，三列 todo/doing/done）。
+pub fn build_manual_board(all_items []WorkItem, board_key str) []BoardRow {
+    var rows []BoardRow = []
+    var n_todo int = 0
+    var n_doing int = 0
+    var n_done int = 0
+    var i int = 0
+    while i < all_items.len() {
+        var it WorkItem = all_items[i]
+        if it.board_id == board_key {
+            var pos int = 0
+            if it.status == "todo" {
+                pos = n_todo
+                n_todo = n_todo + 1
+            } else if it.status == "doing" {
+                pos = n_doing
+                n_doing = n_doing + 1
+            } else {
+                pos = n_done
+                n_done = n_done + 1
+            }
+            var pri str = it.priority
+            if pri == "" {
+                pri = "P2"
+            }
+            var b BoardRow = BoardRow {
+                id: it.id,
+                title: it.title,
+                meta: status_label(it.status),
+                kind_icon: "",
+                col: it.status,
+                pos: pos,
+                due_label: it.due_date,
+                priority: pri,
+                notes: it.notes,
+                updated_at: it.updated_at,
+            }
+            rows.push(b)
+        }
+        i = i + 1
+    }
+    return rows
+}
+
+pub fn archive_outcome_label(outcome_key str) str {
+    if outcome_key == "delivered" {
+        return "已交付"
+    }
+    if outcome_key == "shelved" {
+        return "已搁置"
+    }
+    if outcome_key == "unknown" {
+        return "历史结果未知"
+    }
+    return ""
+}
+
+fn git_str_in(xs []str, val str) bool {
+    var i int = 0
+    while i < xs.len() {
+        if xs[i] == val {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn git_has_children(nodes_in []GitNode, sid str) bool {
+    var i int = 0
+    while i < nodes_in.len() {
+        if nodes_in[i].parent_id == sid {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn git_depth_of(nodes_in []GitNode, sid str) int {
+    var depth int = 0
+    var cur str = sid
+    var guard int = 0
+    while guard < 16 {
+        var p str = ""
+        var i int = 0
+        while i < nodes_in.len() {
+            if nodes_in[i].stable_id == cur {
+                p = nodes_in[i].parent_id
+            }
+            i = i + 1
+        }
+        if p == "" {
+            return depth
+        }
+        depth = depth + 1
+        cur = p
+        guard = guard + 1
+    }
+    return depth
+}
+
+/// Git 只读路线树派生：按父子层级展开，仅投影显式节点。
+pub fn build_git_tree(nodes_in []GitNode, open_keys []str, sel_key str) []GitTreeRow {
+    var rows []GitTreeRow = []
+    var emitted []str = []
+    var n int = nodes_in.len()
+    var guard int = 0
+    var progress bool = true
+    while guard < 128 && progress {
+        progress = false
+        var i int = 0
+        while i < n {
+            var nd GitNode = nodes_in[i]
+            if git_str_in(emitted, nd.stable_id) == false {
+                var ready bool = true
+                if nd.parent_id != "" {
+                    ready = false
+                    if git_str_in(emitted, nd.parent_id) && git_str_in(open_keys, nd.parent_id) {
+                        ready = true
+                    }
+                }
+                if ready {
+                    var d int = git_depth_of(nodes_in, nd.stable_id)
+                    var has_kids bool = git_has_children(nodes_in, nd.stable_id)
+                    var is_open bool = git_str_in(open_keys, nd.stable_id)
+                    var rcls str = "py-1.5 pr-2 gap-2 rounded-md hover:bg-accent/50"
+                    if nd.stable_id == sel_key {
+                        rcls = "py-1.5 pr-2 gap-2 rounded-md bg-primary/10"
+                    }
+                    var row GitTreeRow = GitTreeRow {
+                        stable_id: nd.stable_id,
+                        label: nd.title,
+                        kind: nd.kind,
+                        kind_label: kind_label(nd.kind),
+                        status: nd.status,
+                        progress: nd.progress,
+                        rel_path: nd.rel_path,
+                        depth: d,
+                        has_children: has_kids,
+                        is_open: is_open,
+                        indent_style: indent_style(d),
+                        row_cls: rcls,
+                    }
+                    rows.push(row)
+                    emitted.push(nd.stable_id)
+                    progress = true
+                }
+            }
+            i = i + 1
+        }
+        guard = guard + 1
+    }
+    return rows
+}
+
+/// Git 依赖与贡献标签。
+pub fn git_dep_label(nodes_in []GitNode, links_in []GitLink, target_key str) str {
+    var out str = ""
+    var i int = 0
+    while i < links_in.len() {
+        var l GitLink = links_in[i]
+        var other str = ""
+        var arrow str = ""
+        if l.from_id == target_key {
+            other = l.to_id
+            arrow = "→ "
+        } else if l.to_id == target_key {
+            other = l.from_id
+            arrow = "← "
+        }
+        if other != "" {
+            var label str = other
+            var j int = 0
+            while j < nodes_in.len() {
+                if nodes_in[j].stable_id == other {
+                    label = nodes_in[j].title
+                }
+                j = j + 1
+            }
+            if out == "" {
+                out = arrow + label
+            } else {
+                out = out + "、" + arrow + label
+            }
+        }
+        i = i + 1
+    }
+    if out == "" {
+        return "无"
+    }
+    return out
 }

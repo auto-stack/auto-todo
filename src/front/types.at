@@ -37,6 +37,9 @@ type WorkItem {
     source_ref str
     notes str
     rev int
+    priority str
+    board_id str
+    updated_at str
 }
 
 type ItemsResult {
@@ -74,4 +77,137 @@ type LinkResult {
     err_code str
     err_detail str
     link ItemLink
+}
+
+type BoardSummary {
+    id str
+    title str
+    kind str
+    source_state str
+    source_root str
+    source_error str
+    card_count int
+    archived_count int
+    diag_count int
+}
+
+type BoardsResult {
+    ok bool
+    err_code str
+    err_detail str
+    boards []BoardSummary
+}
+
+type ImportReceipt {
+    id int
+    source_board_id str
+    target_board_id str
+    source_path str
+    snapshot_sha256 str
+    card_count int
+    status str
+    detail str
+    mapping_json str
+    created_at str
+}
+
+type ImportReceiptResult {
+    ok bool
+    err_code str
+    err_detail str
+    replayed bool
+    receipt ImportReceipt
+    diff_json str
+}
+
+type ReceiptsResult {
+    ok bool
+    err_code str
+    err_detail str
+    receipts []ImportReceipt
+}
+
+type GitCard {
+    stable_id str
+    plan_id str
+    title str
+    column str
+    badge str
+    archive_outcome str
+    current_step int
+    total_steps int
+    progress str
+    updated_at str
+    archived bool
+    rel_path str
+    abs_path str
+    duplicate bool
+}
+
+type GitNode {
+    stable_id str
+    parent_id str
+    kind str
+    title str
+    status str
+    badge str
+    progress str
+    rel_path str
+    anchor str
+    line_no int
+}
+
+type GitLink {
+    from_id str
+    to_id str
+    kind str
+}
+
+type GitDiag {
+    kind str
+    stable_id str
+    detail str
+}
+
+type GitBoardResult {
+    ok bool
+    err_code str
+    err_detail str
+    board_id str
+    title str
+    state str
+    source_root str
+    source_error str
+    count_active int
+    count_archived int
+    cards []GitCard
+    nodes []GitNode
+    links []GitLink
+    diagnostics []GitDiag
+}
+
+type SourceDocResult {
+    ok bool
+    err_code str
+    err_detail str
+    board_id str
+    rel_path str
+    abs_path str
+    content str
+    line_count int
+}
+
+type GitTreeRow {
+    stable_id str
+    label str
+    kind str
+    kind_label str
+    status str
+    progress str
+    rel_path str
+    depth int
+    has_children bool
+    is_open bool
+    indent_style str
+    row_cls str
 }

@@ -50,6 +50,9 @@ pub type WorkItem = {
     source_ref: str
     notes: str
     rev: int
+    priority: str
+    board_id: str
+    updated_at: str
 }
 
 /// 工作项全量读取：today 由服务端给出（前端不持时钟），next_id 供诊断。
@@ -90,6 +93,128 @@ pub type LinkResult = {
     err_code: str
     err_detail: str
     link: ItemLink
+}
+
+/// 看板摘要（原生手动板 + 只读 Git 计划板）
+pub type BoardSummary = {
+    id: str
+    title: str
+    kind: str
+    source_state: str
+    source_root: str
+    source_error: str
+    card_count: int
+    archived_count: int
+    diag_count: int
+}
+
+pub type BoardsResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    boards: []BoardSummary
+}
+
+/// 手动板导入回执
+pub type ImportReceipt = {
+    id: int
+    source_board_id: str
+    target_board_id: str
+    source_path: str
+    snapshot_sha256: str
+    card_count: int
+    status: str
+    detail: str
+    mapping_json: str
+    created_at: str
+}
+
+pub type ImportReceiptResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    replayed: bool
+    receipt: ImportReceipt
+    diff_json: str
+}
+
+pub type ReceiptsResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    receipts: []ImportReceipt
+}
+
+/// Git 只读计划卡
+pub type GitCard = {
+    stable_id: str
+    plan_id: str
+    title: str
+    column: str
+    badge: str
+    archive_outcome: str
+    current_step: int
+    total_steps: int
+    progress: str
+    updated_at: str
+    archived: bool
+    rel_path: str
+    abs_path: str
+    duplicate: bool
+}
+
+/// Git 显式节点（roadmap / milestone / plan / phase / action）
+pub type GitNode = {
+    stable_id: str
+    parent_id: str
+    kind: str
+    title: str
+    status: str
+    badge: str
+    progress: str
+    rel_path: str
+    anchor: str
+    line_no: int
+}
+
+pub type GitLink = {
+    from_id: str
+    to_id: str
+    kind: str
+}
+
+pub type GitDiag = {
+    kind: str
+    stable_id: str
+    detail: str
+}
+
+pub type GitBoardResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    board_id: str
+    title: str
+    state: str
+    source_root: str
+    source_error: str
+    count_active: int
+    count_archived: int
+    cards: []GitCard
+    nodes: []GitNode
+    links: []GitLink
+    diagnostics: []GitDiag
+}
+
+pub type SourceDocResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    board_id: str
+    rel_path: str
+    abs_path: str
+    content: str
+    line_count: int
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -198,6 +323,73 @@ pub fn create_link(from_id int, to_id int, kind str) LinkResult {
 #[api(method = "DELETE", path = "/api/links/:id")]
 pub fn delete_link(id int) MutationResult {
     return db.delete_link(id)
+}
+
+// ═══════════════════════════════════════════════════════════
+// 看板迁移与 Git 只读计划板（TODO-005）
+// ═══════════════════════════════════════════════════════════
+
+/// List all available boards (native manual boards + configured Git plan boards)
+/// GET /api/boards
+#[api(method = "GET", path = "/api/boards")]
+pub fn list_boards() BoardsResult {
+    return db.list_boards()
+}
+
+/// Import a manual AutoKanban snapshot atomically with mapping & receipt
+/// POST /api/kanban/import-manual
+#[api(method = "POST", path = "/api/kanban/import-manual")]
+pub fn import_manual_board(board_id str, board_title str, boards_path str, manual_path str) ImportReceiptResult {
+    return db.import_manual_board(board_id, board_title, boards_path, manual_path)
+}
+
+/// List manual board import receipts
+/// GET /api/kanban/receipts
+#[api(method = "GET", path = "/api/kanban/receipts")]
+pub fn list_import_receipts() ReceiptsResult {
+    return db.list_import_receipts()
+}
+
+/// Create a card on a native manual board (rejects Git boards with source_readonly)
+/// POST /api/boards/:board_id/cards
+#[api(method = "POST", path = "/api/boards/:board_id/cards")]
+pub fn create_board_card(board_id str, title str, column str, detail str, priority str) ItemResult {
+    return db.create_board_card(board_id, title, column, detail, priority)
+}
+
+/// Update a card on a native manual board (rejects Git boards with source_readonly)
+/// PUT /api/boards/:board_id/cards/:cid
+#[api(method = "PUT", path = "/api/boards/:board_id/cards/:cid")]
+pub fn update_board_card(board_id str, cid str, title str, detail str, priority str, expected_rev int) ItemResult {
+    return db.update_board_card(board_id, cid, title, detail, priority, expected_rev)
+}
+
+/// Move / reorder a card on a native manual board (rejects Git boards with source_readonly)
+/// PUT /api/boards/:board_id/cards/:cid/move
+#[api(method = "PUT", path = "/api/boards/:board_id/cards/:cid/move")]
+pub fn move_board_card(board_id str, cid str, column str, order int) ItemResult {
+    return db.move_board_card(board_id, cid, column, order)
+}
+
+/// Delete a card on a native manual board (rejects Git boards with source_readonly)
+/// DELETE /api/boards/:board_id/cards/:cid
+#[api(method = "DELETE", path = "/api/boards/:board_id/cards/:cid")]
+pub fn delete_board_card(board_id str, cid str) MutationResult {
+    return db.delete_board_card(board_id, cid)
+}
+
+/// Read-only scan of a Git plan board (cards, explicit tree nodes, links, diagnostics)
+/// GET /api/git-boards/:board_id
+#[api(method = "GET", path = "/api/git-boards/:board_id")]
+pub fn get_git_board(board_id str) GitBoardResult {
+    return db.get_git_board(board_id)
+}
+
+/// Read original source markdown file for a Git plan/roadmap node
+/// POST /api/git-boards/source
+#[api(method = "POST", path = "/api/git-boards/source")]
+pub fn get_git_source(board_id str, rel_path str) SourceDocResult {
+    return db.get_git_source(board_id, rel_path)
 }
 
 // ═══════════════════════════════════════════════════════════

@@ -1,0 +1,732 @@
+// git_plans.at — Git 计划板只读适配器、显式路线/Task 投影与原文读取（TODO-005 T-03）。
+//
+// 不写 use auto.fs / use auto.hash（a2r 约定：直接调用 fs.*）。
+
+use auto.env
+use auto.json
+use kanban_migrate
+use repository
+
+fn parse_int(s str) int {
+    var r int = 0
+    var neg bool = false
+    var i int = 0
+    var n int = s.len()
+    if n > 0 {
+        var c0 int = s.char_at(0)
+        if c0 == 45 {
+            neg = true
+            i = 1
+        }
+    }
+    for i < n {
+        var cp int = s.char_at(i)
+        if cp >= 48 && cp <= 57 {
+            r = r * 10 + cp - 48
+        }
+        i = i + 1
+    }
+    if neg {
+        r = 0 - r
+    }
+    return r
+}
+
+fn default_repo_for_env(root_env str, board_id str) str {
+    if root_env == "AUTO_LANG_ROOT" {
+        return "auto-lang"
+    }
+    if root_env == "AUTO_OS_ROOT" {
+        return "auto-os"
+    }
+    if root_env == "AUTO_TODO_ROOT" {
+        return "auto-todo"
+    }
+    return board_id
+}
+
+/// 读 boards.json 中全部 kind=="lang_plans" 定义。
+pub fn load_git_board_defs() str {
+    var bpath str = kanban_migrate.resolve_boards_path("")
+    if bpath == "" || fs.exists(bpath) == false || fs.is_dir(bpath) {
+        return "[]"
+    }
+    var raw str = fs.read_text(bpath)
+    var parsed = json.parse(raw)
+    var arr = json.get(parsed, "boards")
+    if json.encode(arr).starts_with("[") == false {
+        return "[]"
+    }
+    var out str = "["
+    var cnt int = 0
+    var n int = json.len(arr)
+    var i int = 0
+    for i < n {
+        var el = json.get_at(arr, i)
+        var k str = json.as_string(json.get(el, "kind"))
+        if k == "lang_plans" {
+            var bid str = json.as_string(json.get(el, "id"))
+            var title str = json.as_string(json.get(el, "title"))
+            var renv str = json.as_string(json.get(el, "root_env"))
+            var rmap str = json.as_string(json.get(el, "roadmap_file"))
+            var rkey str = json.as_string(json.get(el, "repo_key"))
+            if rkey == "" {
+                rkey = bid
+            }
+            if cnt > 0 {
+                out = out + ","
+            }
+            out = out + "{\"id\":" + json.encode(bid)
+            out = out + ",\"title\":" + json.encode(title)
+            out = out + ",\"kind\":\"lang_plans\""
+            out = out + ",\"root_env\":" + json.encode(renv)
+            out = out + ",\"roadmap_file\":" + json.encode(rmap)
+            out = out + ",\"repo_key\":" + json.encode(rkey)
+            out = out + "}"
+            cnt = cnt + 1
+        }
+        i = i + 1
+    }
+    out = out + "]"
+    return out
+}
+
+pub fn is_git_board(board_id str) bool {
+    if board_id == "" {
+        return false
+    }
+    if board_id == "lang-plans" || board_id.starts_with("git:") {
+        return true
+    }
+    var defs_js = json.parse(load_git_board_defs())
+    if json.encode(defs_js).starts_with("[") == false {
+        return false
+    }
+    var n int = json.len(defs_js)
+    var i int = 0
+    for i < n {
+        var d = json.get_at(defs_js, i)
+        if json.as_string(json.get(d, "id")) == board_id {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn find_git_board_def(board_id str) str {
+    var defs_js = json.parse(load_git_board_defs())
+    if json.encode(defs_js).starts_with("[") {
+        var n int = json.len(defs_js)
+        var i int = 0
+        for i < n {
+            var d = json.get_at(defs_js, i)
+            if json.as_string(json.get(d, "id")) == board_id {
+                return json.encode(d)
+            }
+            i = i + 1
+        }
+    }
+    return ""
+}
+
+/// 根路径解析：env.get(root_env)（若显式设置却缺失 → source_unavailable，不回退）
+/// → ../<repo> → D:/autostack/<repo>。
+fn resolve_git_root(board_id str, root_env str) str {
+    if root_env == "" {
+        return "{\"root\":\"\",\"state\":\"source_unavailable\",\"error\":\"root_env is empty\"}"
+    }
+    var env_val str = env.get(root_env)
+    if env_val != "" {
+        if fs.is_dir(env_val) && fs.is_dir(env_val + "/docs/plans") {
+            return "{\"root\":" + json.encode(env_val) + ",\"state\":\"ok\",\"error\":\"\"}"
+        }
+        return "{\"root\":" + json.encode(env_val) + ",\"state\":\"source_unavailable\",\"error\":" + json.encode("env " + root_env + " points to missing docs/plans: " + env_val) + "}"
+    }
+    var repo str = default_repo_for_env(root_env, board_id)
+    var sib str = "../" + repo
+    if fs.is_dir(sib) && fs.is_dir(sib + "/docs/plans") {
+        return "{\"root\":" + json.encode(sib) + ",\"state\":\"ok\",\"error\":\"\"}"
+    }
+    var main_c str = "D:/autostack/" + repo
+    if fs.is_dir(main_c) && fs.is_dir(main_c + "/docs/plans") {
+        return "{\"root\":" + json.encode(main_c) + ",\"state\":\"ok\",\"error\":\"\"}"
+    }
+    return "{\"root\":\"\",\"state\":\"source_unavailable\",\"error\":" + json.encode("data source not found for " + root_env) + "}"
+}
+
+fn map_git_column(status str, in_archive bool) str {
+    if status == "executing" {
+        return "executing"
+    }
+    if status == "execution_done" {
+        return "execution_done"
+    }
+    if status == "reviewed" {
+        return "reviewed"
+    }
+    if status == "drafting" {
+        if in_archive {
+            return "archived"
+        }
+        return "drafting"
+    }
+    if status == "draft" {
+        if in_archive {
+            return "archived"
+        }
+        return "drafting"
+    }
+    return "archived"
+}
+
+fn detect_archive_outcome(text str, column str) str {
+    if column != "archived" {
+        return ""
+    }
+    if text.contains("completion_kind:delivered") || text.contains("completion_kind: delivered") {
+        return "delivered"
+    }
+    if text.contains("completion_kind:shelved") || text.contains("completion_kind: shelved") || text.contains("已搁置") {
+        return "shelved"
+    }
+    return "unknown"
+}
+
+fn parse_deps_array(raw str) []str {
+    var out []str = []
+    var t str = raw.trim()
+    if t.starts_with("[") == false || t.ends_with("]") == false {
+        return out
+    }
+    var inner str = t.replace("[", "").replace("]", "").trim()
+    if inner == "" {
+        return out
+    }
+    var parts = inner.split(",")
+    var i int = 0
+    for i < parts.len() {
+        var item str = parts[i].replace("\"", "").replace("'", "").trim()
+        if item != "" {
+            out.push(item)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn extract_task_anchor(trimmed str) str {
+    var rest str = ""
+    if trimmed.starts_with("- [ ] ") {
+        rest = trimmed.replace("- [ ] ", "").trim()
+    } else if trimmed.starts_with("- [x] ") {
+        rest = trimmed.replace("- [x] ", "").trim()
+    } else if trimmed.starts_with("- [X] ") {
+        rest = trimmed.replace("- [X] ", "").trim()
+    } else {
+        return ""
+    }
+    if rest.starts_with("T-") == false {
+        return ""
+    }
+    var parts = rest.split(" ")
+    return parts[0].trim()
+}
+
+fn extract_phase_anchor(trimmed str) str {
+    var rest str = ""
+    if trimmed.starts_with("### Phase ") {
+        rest = trimmed.replace("### ", "").trim()
+    } else if trimmed.starts_with("## Phase ") {
+        rest = trimmed.replace("## ", "").trim()
+    } else {
+        return ""
+    }
+    var p1 = rest.split("：")
+    var s1 str = p1[0].trim()
+    var p2 = s1.split(":")
+    return p2[0].trim()
+}
+
+fn str_list_contains(xs []str, val str) bool {
+    var i int = 0
+    for i < xs.len() {
+        if xs[i] == val {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn extract_md_link_targets(line str) []str {
+    var out []str = []
+    var parts = line.split("](")
+    var i int = 1
+    for i < parts.len() {
+        var seg str = parts[i]
+        var subs = seg.split(")")
+        if subs.len() >= 1 {
+            var target str = subs[0].trim()
+            if target != "" {
+                out.push(target)
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn plan_id_from_link(target str) str {
+    var segs = target.split("/")
+    var base str = segs[segs.len() - 1]
+    if base.ends_with(".md") == false {
+        return ""
+    }
+    var stem str = base.replace(".md", "")
+    var parts = stem.split("-")
+    if parts.len() >= 2 && parts[0] != "" {
+        return "PLAN-" + parts[0]
+    }
+    return ""
+}
+
+/// 扫描单个 Git 计划板：cards + 显式节点 + 依赖/贡献关系 + 诊断。
+pub fn scan_git_board(board_id str) str {
+    var def_js str = find_git_board_def(board_id)
+    if def_js == "" {
+        return "{\"ok\":false,\"err_code\":\"not_found\",\"err_detail\":" + json.encode("unknown git board: " + board_id) + ",\"board_id\":" + json.encode(board_id) + ",\"title\":\"\",\"state\":\"source_unavailable\",\"source_root\":\"\",\"source_error\":\"unknown git board\",\"count_active\":0,\"count_archived\":0,\"cards\":[],\"nodes\":[],\"links\":[],\"diagnostics\":[]}"
+    }
+    var def_v = json.parse(def_js)
+    var title str = json.as_string(json.get(def_v, "title"))
+    var root_env str = json.as_string(json.get(def_v, "root_env"))
+    var roadmap_file str = json.as_string(json.get(def_v, "roadmap_file"))
+    var repo_key str = json.as_string(json.get(def_v, "repo_key"))
+
+    var rr_js str = resolve_git_root(board_id, root_env)
+    var rr = json.parse(rr_js)
+    var rstate str = json.as_string(json.get(rr, "state"))
+    var root str = json.as_string(json.get(rr, "root"))
+    var rerr str = json.as_string(json.get(rr, "error"))
+    if rstate != "ok" {
+        return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"board_id\":" + json.encode(board_id) + ",\"title\":" + json.encode(title) + ",\"state\":\"source_unavailable\",\"source_root\":" + json.encode(root) + ",\"source_error\":" + json.encode(rerr) + ",\"count_active\":0,\"count_archived\":0,\"cards\":[],\"nodes\":[],\"links\":[],\"diagnostics\":[{\"kind\":\"source_unavailable\",\"stable_id\":\"\",\"detail\":" + json.encode(rerr) + "}]}"
+    }
+
+    var cards_json str = "["
+    var card_cnt int = 0
+    var nodes_json str = "["
+    var node_cnt int = 0
+    var links_json str = "["
+    var link_cnt int = 0
+    var diags_json str = "["
+    var diag_cnt int = 0
+
+    var count_active int = 0
+    var count_archived int = 0
+    var seen_plan_ids []str = []
+    var seen_plan_paths []str = []
+    var known_stable_ids []str = []
+    var known_rel_paths []str = []
+    var pending_dep_from []str = []
+    var pending_dep_raw []str = []
+
+    var scan_dirs []str = ["docs/plans", "docs/plans/archive", "docs/plans/archived"]
+    var di int = 0
+    for di < scan_dirs.len() {
+        var rel_dir str = scan_dirs[di]
+        var full_dir str = root + "/" + rel_dir
+        var in_arch bool = rel_dir != "docs/plans"
+        if fs.is_dir(full_dir) {
+            var names List<str> = fs.dir_names(full_dir)
+            var fi int = 0
+            for fi < names.len() {
+                var fname str = names[fi]
+                if fname.ends_with(".md") {
+                    var rel_path str = rel_dir + "/" + fname
+                    var abs_path str = root + "/" + rel_path
+                    if fs.is_dir(abs_path) == false {
+                        var text str = fs.read_text(abs_path)
+                        var lines = text.split("\n")
+                        var plan_id str = ""
+                        var pstatus str = ""
+                        var ptitle str = ""
+                        var cur_step int = 0
+                        var tot_step int = 0
+                        var pupd str = ""
+                        var deps []str = []
+                        var fences int = 0
+                        var li int = 0
+                        for li < lines.len() {
+                            var lt str = lines[li].trim()
+                            if lt == "---" {
+                                fences = fences + 1
+                            } else if fences == 1 {
+                                var parts = lt.split(":")
+                                if parts.len() >= 2 {
+                                    var key str = parts[0].trim()
+                                    var raw str = ""
+                                    var pi int = 1
+                                    for pi < parts.len() {
+                                        if pi > 1 {
+                                            raw = raw + ":"
+                                        }
+                                        raw = raw + parts[pi]
+                                        pi = pi + 1
+                                    }
+                                    raw = raw.split(" #")[0].trim()
+                                    if key == "plan_id" {
+                                        plan_id = raw
+                                    } else if key == "status" {
+                                        pstatus = raw
+                                    } else if key == "feature_name" {
+                                        ptitle = raw
+                                    } else if key == "current_step" {
+                                        cur_step = parse_int(raw)
+                                    } else if key == "total_steps" {
+                                        tot_step = parse_int(raw)
+                                    } else if key == "updated_at" {
+                                        pupd = raw
+                                    } else if key == "depends_on" {
+                                        deps = parse_deps_array(raw)
+                                    }
+                                }
+                            }
+                            li = li + 1
+                        }
+                        var stem str = fname.replace(".md", "")
+                        if plan_id == "" {
+                            plan_id = stem
+                        }
+                        if ptitle == "" {
+                            ptitle = stem
+                        }
+                        var stable_id str = "git:" + repo_key + ":" + plan_id
+                        var col str = map_git_column(pstatus, in_arch)
+                        var is_arch bool = col == "archived"
+                        var badge str = ""
+                        if pstatus == "draft" {
+                            badge = "parked"
+                        }
+                        var outcome str = detect_archive_outcome(text, col)
+                        var prog str = "—"
+                        if tot_step > 0 {
+                            prog = json.encode(cur_step) + "/" + json.encode(tot_step)
+                        }
+                        var dup bool = false
+                        var si int = 0
+                        for si < seen_plan_ids.len() {
+                            if seen_plan_ids[si] == stable_id {
+                                dup = true
+                                if diag_cnt > 0 {
+                                    diags_json = diags_json + ","
+                                }
+                                diags_json = diags_json + "{\"kind\":\"duplicate_id\",\"stable_id\":" + json.encode(stable_id) + ",\"detail\":" + json.encode("duplicate plan id in " + seen_plan_paths[si] + " and " + rel_path) + "}"
+                                diag_cnt = diag_cnt + 1
+                            }
+                            si = si + 1
+                        }
+                        seen_plan_ids.push(stable_id)
+                        seen_plan_paths.push(rel_path)
+                        known_stable_ids.push(stable_id)
+                        known_rel_paths.push(rel_path)
+
+                        if card_cnt > 0 {
+                            cards_json = cards_json + ","
+                        }
+                        var dup_s str = "false"
+                        if dup {
+                            dup_s = "true"
+                        }
+                        var arch_s str = "false"
+                        if is_arch {
+                            arch_s = "true"
+                        }
+                        cards_json = cards_json + "{\"stable_id\":" + json.encode(stable_id)
+                        cards_json = cards_json + ",\"plan_id\":" + json.encode(plan_id)
+                        cards_json = cards_json + ",\"title\":" + json.encode(ptitle)
+                        cards_json = cards_json + ",\"column\":" + json.encode(col)
+                        cards_json = cards_json + ",\"badge\":" + json.encode(badge)
+                        cards_json = cards_json + ",\"archive_outcome\":" + json.encode(outcome)
+                        cards_json = cards_json + ",\"current_step\":" + json.encode(cur_step)
+                        cards_json = cards_json + ",\"total_steps\":" + json.encode(tot_step)
+                        cards_json = cards_json + ",\"progress\":" + json.encode(prog)
+                        cards_json = cards_json + ",\"updated_at\":" + json.encode(pupd)
+                        cards_json = cards_json + ",\"archived\":" + arch_s
+                        cards_json = cards_json + ",\"rel_path\":" + json.encode(rel_path)
+                        cards_json = cards_json + ",\"abs_path\":" + json.encode(abs_path)
+                        cards_json = cards_json + ",\"duplicate\":" + dup_s
+                        cards_json = cards_json + "}"
+                        card_cnt = card_cnt + 1
+                        if is_arch {
+                            count_archived = count_archived + 1
+                        } else {
+                            count_active = count_active + 1
+                        }
+
+                        // Plan 自身作为树节点（仅首次出现时建节点，避免同 id 冲突覆盖）
+                        if dup == false {
+                            if node_cnt > 0 {
+                                nodes_json = nodes_json + ","
+                            }
+                            nodes_json = nodes_json + "{\"stable_id\":" + json.encode(stable_id) + ",\"parent_id\":\"\",\"kind\":\"plan\",\"title\":" + json.encode(plan_id + " · " + ptitle) + ",\"status\":" + json.encode(col) + ",\"badge\":" + json.encode(badge) + ",\"progress\":" + json.encode(prog) + ",\"rel_path\":" + json.encode(rel_path) + ",\"anchor\":" + json.encode(plan_id) + ",\"line_no\":1}"
+                            node_cnt = node_cnt + 1
+                        }
+
+                        // 记录 depends_on（全仓扫描后再解析目标存在性）
+                        var dpi int = 0
+                        for dpi < deps.len() {
+                            pending_dep_from.push(stable_id)
+                            pending_dep_raw.push(deps[dpi])
+                            dpi = dpi + 1
+                        }
+
+                        // 仅投影显式 Phase 标题与 T-NN 锚点
+                        var cur_parent str = stable_id
+                        var seen_anchors []str = []
+                        var bi int = 0
+                        var bf int = 0
+                        for bi < lines.len() {
+                            var bl str = lines[bi].trim()
+                            if bl == "---" {
+                                bf = bf + 1
+                            } else if bf >= 2 {
+                                var ph str = extract_phase_anchor(bl)
+                                if ph != "" {
+                                    var ph_id str = stable_id + ":" + ph
+                                    if str_list_contains(seen_anchors, ph_id) {
+                                        if diag_cnt > 0 {
+                                            diags_json = diags_json + ","
+                                        }
+                                        diags_json = diags_json + "{\"kind\":\"anchor_conflict\",\"stable_id\":" + json.encode(ph_id) + ",\"detail\":" + json.encode("duplicate phase anchor in " + rel_path) + "}"
+                                        diag_cnt = diag_cnt + 1
+                                    } else {
+                                        seen_anchors.push(ph_id)
+                                        if node_cnt > 0 {
+                                            nodes_json = nodes_json + ","
+                                        }
+                                        var lno int = bi + 1
+                                        nodes_json = nodes_json + "{\"stable_id\":" + json.encode(ph_id) + ",\"parent_id\":" + json.encode(stable_id) + ",\"kind\":\"phase\",\"title\":" + json.encode(ph) + ",\"status\":" + json.encode(col) + ",\"badge\":\"\",\"progress\":\"\",\"rel_path\":" + json.encode(rel_path) + ",\"anchor\":" + json.encode(ph) + ",\"line_no\":" + json.encode(lno) + "}"
+                                        node_cnt = node_cnt + 1
+                                        cur_parent = ph_id
+                                    }
+                                }
+                                var ta str = extract_task_anchor(bl)
+                                if ta != "" {
+                                    var ta_id str = stable_id + ":" + ta
+                                    if str_list_contains(seen_anchors, ta_id) {
+                                        if diag_cnt > 0 {
+                                            diags_json = diags_json + ","
+                                        }
+                                        diags_json = diags_json + "{\"kind\":\"anchor_conflict\",\"stable_id\":" + json.encode(ta_id) + ",\"detail\":" + json.encode("duplicate task anchor " + ta + " in " + rel_path) + "}"
+                                        diag_cnt = diag_cnt + 1
+                                    } else {
+                                        seen_anchors.push(ta_id)
+                                        var tst str = "todo"
+                                        if bl.starts_with("- [x] ") || bl.starts_with("- [X] ") {
+                                            tst = "done"
+                                        }
+                                        var ttitle str = bl.replace("- [ ] ", "").replace("- [x] ", "").replace("- [X] ", "").trim()
+                                        if node_cnt > 0 {
+                                            nodes_json = nodes_json + ","
+                                        }
+                                        var lno2 int = bi + 1
+                                        nodes_json = nodes_json + "{\"stable_id\":" + json.encode(ta_id) + ",\"parent_id\":" + json.encode(cur_parent) + ",\"kind\":\"action\",\"title\":" + json.encode(ttitle) + ",\"status\":" + json.encode(tst) + ",\"badge\":\"\",\"progress\":\"\",\"rel_path\":" + json.encode(rel_path) + ",\"anchor\":" + json.encode(ta) + ",\"line_no\":" + json.encode(lno2) + "}"
+                                        node_cnt = node_cnt + 1
+                                    }
+                                }
+                            }
+                            bi = bi + 1
+                        }
+                    }
+                }
+                fi = fi + 1
+            }
+        }
+        di = di + 1
+    }
+
+    // 解析 depends_on：目标在本板中则建 depends 边，否则记 dangling_ref 诊断
+    var pdi int = 0
+    for pdi < pending_dep_from.len() {
+        var from_id str = pending_dep_from[pdi]
+        var raw_dep str = pending_dep_raw[pdi]
+        var target_id str = "git:" + repo_key + ":" + raw_dep
+        if raw_dep.starts_with("git:") {
+            target_id = raw_dep
+        }
+        if str_list_contains(known_stable_ids, target_id) {
+            if link_cnt > 0 {
+                links_json = links_json + ","
+            }
+            links_json = links_json + "{\"from_id\":" + json.encode(from_id) + ",\"to_id\":" + json.encode(target_id) + ",\"kind\":\"depends\"}"
+            link_cnt = link_cnt + 1
+        } else {
+            if diag_cnt > 0 {
+                diags_json = diags_json + ","
+            }
+            diags_json = diags_json + "{\"kind\":\"dangling_ref\",\"stable_id\":" + json.encode(from_id) + ",\"detail\":" + json.encode("depends_on target not found: " + raw_dep) + "}"
+            diag_cnt = diag_cnt + 1
+        }
+        pdi = pdi + 1
+    }
+
+    // 显式路线文档投影（roadmap_file）：投影 roadmap 根与里程碑/批次，并关联引用 Plan
+    if roadmap_file != "" {
+        var rm_abs str = root + "/" + roadmap_file
+        if fs.exists(rm_abs) && fs.is_dir(rm_abs) == false {
+            var rm_text str = fs.read_text(rm_abs)
+            var rm_lines = rm_text.split("\n")
+            var rm_id str = "git:" + repo_key + ":roadmap"
+            var rm_title str = roadmap_file
+            var rli int = 0
+            for rli < rm_lines.len() {
+                var rl str = rm_lines[rli].trim()
+                if rl.starts_with("# ") {
+                    rm_title = rl.replace("# ", "").trim()
+                    rli = rm_lines.len()
+                }
+                rli = rli + 1
+            }
+            if node_cnt > 0 {
+                nodes_json = nodes_json + ","
+            }
+            nodes_json = nodes_json + "{\"stable_id\":" + json.encode(rm_id) + ",\"parent_id\":\"\",\"kind\":\"roadmap\",\"title\":" + json.encode(rm_title) + ",\"status\":\"executing\",\"badge\":\"\",\"progress\":\"\",\"rel_path\":" + json.encode(roadmap_file) + ",\"anchor\":\"roadmap\",\"line_no\":1}"
+            node_cnt = node_cnt + 1
+
+            var seen_batches []str = []
+            var rbi int = 0
+            for rbi < rm_lines.len() {
+                var rline str = rm_lines[rbi].trim()
+                if rline.starts_with("| **") {
+                    var cells = rline.split("|")
+                    if cells.len() >= 3 {
+                        var bcell str = cells[1].trim()
+                        var bclean str = bcell.replace("**", "").trim()
+                        var banchor str = bclean.split(" ")[0].trim()
+                        var b_id str = rm_id + ":" + banchor
+                        if str_list_contains(seen_batches, b_id) {
+                            if diag_cnt > 0 {
+                                diags_json = diags_json + ","
+                            }
+                            diags_json = diags_json + "{\"kind\":\"anchor_conflict\",\"stable_id\":" + json.encode(b_id) + ",\"detail\":" + json.encode("duplicate roadmap batch anchor: " + banchor) + "}"
+                            diag_cnt = diag_cnt + 1
+                        } else {
+                            seen_batches.push(b_id)
+                            if node_cnt > 0 {
+                                nodes_json = nodes_json + ","
+                            }
+                            var rlno int = rbi + 1
+                            nodes_json = nodes_json + "{\"stable_id\":" + json.encode(b_id) + ",\"parent_id\":" + json.encode(rm_id) + ",\"kind\":\"milestone\",\"title\":" + json.encode(bclean) + ",\"status\":\"drafting\",\"badge\":\"\",\"progress\":\"\",\"rel_path\":" + json.encode(roadmap_file) + ",\"anchor\":" + json.encode(banchor) + ",\"line_no\":" + json.encode(rlno) + "}"
+                            node_cnt = node_cnt + 1
+
+                            var targets []str = extract_md_link_targets(rline)
+                            var ti int = 0
+                            for ti < targets.len() {
+                                var tgt str = targets[ti]
+                                var pid str = plan_id_from_link(tgt)
+                                if pid != "" {
+                                    var target_sid str = "git:" + repo_key + ":" + pid
+                                    if str_list_contains(known_stable_ids, target_sid) {
+                                        if link_cnt > 0 {
+                                            links_json = links_json + ","
+                                        }
+                                        links_json = links_json + "{\"from_id\":" + json.encode(target_sid) + ",\"to_id\":" + json.encode(b_id) + ",\"kind\":\"contributes\"}"
+                                        link_cnt = link_cnt + 1
+                                    } else {
+                                        if diag_cnt > 0 {
+                                            diags_json = diags_json + ","
+                                        }
+                                        diags_json = diags_json + "{\"kind\":\"dangling_ref\",\"stable_id\":" + json.encode(b_id) + ",\"detail\":" + json.encode("roadmap link target missing: " + targets[ti]) + "}"
+                                        diag_cnt = diag_cnt + 1
+                                    }
+                                }
+                                ti = ti + 1
+                            }
+                        }
+                    }
+                }
+                rbi = rbi + 1
+            }
+        }
+    }
+
+    cards_json = cards_json + "]"
+    nodes_json = nodes_json + "]"
+    links_json = links_json + "]"
+    diags_json = diags_json + "]"
+
+    var state str = "ok"
+    if card_cnt == 0 {
+        state = "empty"
+    }
+
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"board_id\":" + json.encode(board_id) + ",\"title\":" + json.encode(title) + ",\"state\":" + json.encode(state) + ",\"source_root\":" + json.encode(root) + ",\"source_error\":\"\",\"count_active\":" + json.encode(count_active) + ",\"count_archived\":" + json.encode(count_archived) + ",\"cards\":" + cards_json + ",\"nodes\":" + nodes_json + ",\"links\":" + links_json + ",\"diagnostics\":" + diags_json + "}"
+}
+
+/// 汇总全部板（原生手动板 + 配置 Git 计划板）供左侧导航展示。
+pub fn list_all_boards() str {
+    var nat str = repository.repo_native_boards()
+    var native_js = json.parse(nat)
+    var git_defs = json.parse(load_git_board_defs())
+    var out str = "["
+    var cnt int = 0
+    if json.encode(native_js).starts_with("[") {
+        var n1 int = json.len(native_js)
+        var i int = 0
+        for i < n1 {
+            if cnt > 0 {
+                out = out + ","
+            }
+            out = out + json.encode(json.get_at(native_js, i))
+            cnt = cnt + 1
+            i = i + 1
+        }
+    }
+    if json.encode(git_defs).starts_with("[") {
+        var n2 int = json.len(git_defs)
+        var j int = 0
+        for j < n2 {
+            var gd = json.get_at(git_defs, j)
+            var gid str = json.as_string(json.get(gd, "id"))
+            var renv str = json.as_string(json.get(gd, "root_env"))
+            var rr = json.parse(resolve_git_root(gid, renv))
+            var st str = json.as_string(json.get(rr, "state"))
+            var sroot str = json.as_string(json.get(rr, "root"))
+            var serr str = json.as_string(json.get(rr, "error"))
+            if cnt > 0 {
+                out = out + ","
+            }
+            out = out + "{\"id\":" + json.encode(gid) + ",\"title\":" + json.encode(json.as_string(json.get(gd, "title"))) + ",\"kind\":\"lang_plans\",\"source_state\":" + json.encode(st) + ",\"source_root\":" + json.encode(sroot) + ",\"source_error\":" + json.encode(serr) + ",\"card_count\":0,\"archived_count\":0,\"diag_count\":0}"
+            cnt = cnt + 1
+            j = j + 1
+        }
+    }
+    out = out + "]"
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"boards\":" + out + "}"
+}
+
+/// 安全读取 Git 来源文档原文（仅允许 docs/ 下非逃逸路径）。
+pub fn read_git_source(board_id str, rel_path str) str {
+    if rel_path == "" || rel_path.contains("..") || rel_path.starts_with("/") || rel_path.starts_with("\\") || rel_path.starts_with("docs/") == false {
+        return "{\"ok\":false,\"err_code\":\"invalid_path\",\"err_detail\":\"rel_path must be under docs/ without ..\",\"board_id\":" + json.encode(board_id) + ",\"rel_path\":" + json.encode(rel_path) + ",\"abs_path\":\"\",\"content\":\"\",\"line_count\":0}"
+    }
+    var def_js str = find_git_board_def(board_id)
+    if def_js == "" {
+        return "{\"ok\":false,\"err_code\":\"not_found\",\"err_detail\":\"unknown git board\",\"board_id\":" + json.encode(board_id) + ",\"rel_path\":" + json.encode(rel_path) + ",\"abs_path\":\"\",\"content\":\"\",\"line_count\":0}"
+    }
+    var def_v = json.parse(def_js)
+    var root_env str = json.as_string(json.get(def_v, "root_env"))
+    var rr = json.parse(resolve_git_root(board_id, root_env))
+    if json.as_string(json.get(rr, "state")) != "ok" {
+        var rerr str = json.as_string(json.get(rr, "error"))
+        return "{\"ok\":false,\"err_code\":\"source_unavailable\",\"err_detail\":" + json.encode(rerr) + ",\"board_id\":" + json.encode(board_id) + ",\"rel_path\":" + json.encode(rel_path) + ",\"abs_path\":\"\",\"content\":\"\",\"line_count\":0}"
+    }
+    var root str = json.as_string(json.get(rr, "root"))
+    var abs_path str = root + "/" + rel_path
+    if fs.exists(abs_path) == false || fs.is_dir(abs_path) {
+        return "{\"ok\":false,\"err_code\":\"not_found\",\"err_detail\":\"source file not found: " + abs_path + "\",\"board_id\":" + json.encode(board_id) + ",\"rel_path\":" + json.encode(rel_path) + ",\"abs_path\":" + json.encode(abs_path) + ",\"content\":\"\",\"line_count\":0}"
+    }
+    var content str = fs.read_text(abs_path)
+    var lines = content.split("\n")
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"board_id\":" + json.encode(board_id) + ",\"rel_path\":" + json.encode(rel_path) + ",\"abs_path\":" + json.encode(abs_path) + ",\"content\":" + json.encode(content) + ",\"line_count\":" + json.encode(lines.len()) + "}"
+}

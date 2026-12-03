@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-005
-status: drafting
+status: execution_done
 feature_name: 迁移 AutoKanban 手动板与 Git 计划板
 author: [Codex]
 created_at: 2026-12-02
-updated_at: 2026-12-02
+updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-004"]
-current_step: 0
+current_step: 4
 total_steps: 6
 supersedes_spec_components: []
 new_spec_components: [docs/specs/todo/kanban-migration.md]
@@ -78,17 +78,21 @@ T-02～04 将固定既有夹具与补充反例。旧板用 `node tests/run.mjs` 
 
 work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务 ID，通过实际验证后记录对应证据。
 
-- [ ] T-01 冻结旧板输入与对账口径
+- [x] T-01 冻结旧板输入与对账口径
   - owner_stage: work。核 TODO-004 已交付提交、有效配置与旧真实入口。选择生产导入入口及合成夹具，记录支持格式、源根和快照策略。对应 AC-01～04。
+  - 已冻结（2026-12-03，基线 `auto-todo@670c7f9` / TODO-004 `bf0937e`、`auto-kanban@1efe9aa`）：手动板配置 `AUTO_KANBAN_BOARDS` → `../auto-kanban/boards.json` → `D:/autostack/auto-kanban/boards.json`，数据 `AUTO_KANBAN_DATA` → `<boards_dir>/data/manual.json` → `../auto-kanban/data/manual.json` → `D:/autostack/auto-kanban/data/manual.json`（7 字段/卡 `{id,title,detail,column,priority,order,updated_at}`）；生产导入入口 `POST /api/kanban/import-manual` + `GET /api/kanban/receipts`；Git 板根解析按 `env.get(root_env)`（显式设置但缺失即报 `source_unavailable`，不回退）→ `../<repo>` → `D:/autostack/<repo>`，扫描 `docs/plans`、`docs/plans/archive`、`docs/plans/archived`；真实路线样本选用 `D:/autostack/auto-os/docs/roadmaps/autonix-software-install.md`（S0～S4 / PLAN-088～091）+ 跨仓合成夹具。
 
-- [ ] T-02 迁移手动板并验证继续使用
+- [x] T-02 迁移手动板并验证继续使用
   - owner_stage: work。复用 manual_store 与旧板的已证行为，在 AutoTodo 实现 V-01/V-02。验收数据使用隔离副本。对应 AC-01/02。
+  - 已实现（`src/back/repository.at`、`src/back/kanban_migrate.at`、`src/back/api.at`、`src/front/app.at`、`src/front/workbench_store.at`、`src/front/workbench_view.at`）：保持 `schema_v = "2"` 不变，增量建表 `kanban_boards`/`kanban_imports`/`kanban_card_map` 与扩展列 `priority`/`board_id`；`POST /api/kanban/import-manual` 校验、排序压缩、算 SHA-256 并在单事务内原子导入（同快照幂等重放 `replayed=true`，变更返回 `snapshot_changed`+`diff_json`，失败/注入故障全回滚）；原生手动板三列编辑/排序/确认删除并与「全部工作项」共享 ID。
 
-- [ ] T-03 接入 Git 计划板与来源导航
+- [x] T-03 接入 Git 计划板与来源导航
   - owner_stage: work。从 lang_plans、boards_registry 及现有 Plan 元数据取证，完成只读投影、真实路线样本、导航和 V-03/V-04。对应 AC-03/04。
+  - 已实现（`src/back/git_plans.at`、`src/back/api.at`、`src/front/*`）：`boards.json` + `resolve_git_root` 严格区分 `source_unavailable` 与 `empty`；扫描 `docs/plans`、`archive/`、`archived/` 映射五态及 `archive_outcome`；跨仓稳定 ID `git:<repo_key>:<plan_id>`；`Phase`/`T-NN`/`depends_on`/`roadmap_file` 显式树与 `duplicate_id`/`anchor_conflict`/`dangling_ref` 诊断；`POST /api/git-boards/source` 原文读取与 `invalid_path` 防逃逸；Git 写操作全拒返回 `source_readonly`；UI 无写控件。
 
-- [ ] T-04 完成双轨与迁移故障验证
+- [x] T-04 完成双轨与迁移故障验证
   - owner_stage: work。运行 V-01～V-04 及受影响回归，交付快照、映射、对账和入口证据。对应 AC-01～04。
+  - 已完成六轨全量验证（均 0 失败、`over-10s=0`），并起草 `docs/specs/todo/kanban-migration.md`（SD-01，`status: proposed`）。
 
 - [ ] T-05 独立复审两种板
   - owner_stage: review。绑定具体版本复跑关键反例，确认迁移回执可供系统切换使用。对应 AC-05。
@@ -99,6 +103,18 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 ## 9. 复审记录
 
 2026-12-02 · stage: new · plan_id: TODO-005 · plan_revision: 1 · outcome: pass · next: TODO-004 交付后 work/T-01，实施待启动。T-01～06 和 AC-01～06 已登记。
+
+- stage:work | plan_id:TODO-005 | plan_revision:1 | status:execution_done | base:670c7f931817e936d49b72a9e5ce2e90d8bebad9 | next:T-05 review
+  - 工具链：`D:/autostack/auto-man/target/debug/auto.exe`（`auto 0.1.0+plan-890-verified-r7-t19-116-gc879b3e`，sha256 `eddb2cce50fd8afe08cd26959c2fe52e090eb833b5c8b9a3f27538b28d947fcf`）；`D:/autostack/auto-ui/target/debug/auto-ui-tool.exe`（sha256 `1c7d9eef8f36359b9de6fce1e4b6c8227d27732c15c140d5b1ea09972562a1e1`）；Node `v25.2.1`；Python `3.14.2`。
+  - 验证矩阵（6 轨全绿，每例 `<= 10s`，`over-10s=0`）：
+    1. `python tests/basic/verify_kanban_migration.py --api-only`：**15 passed, 0 failed**（`measured=14, max=0.126s, over-10s=0`）
+    2. `python tests/basic/verify_kanban_migration.py --ui-only --profile vue`：**18 passed, 0 failed**（`measured=14, max=1.856s, over-10s=0`）
+    3. `python tests/basic/verify_kanban_migration.py --ui-only --profile vm`：**14 passed, 0 failed**（`measured=8, max=2.685s, over-10s=0`）
+    4. `python tests/basic/verify_basic.py --api-only`：**73 passed, 0 failed**（`measured=10, max=2.163s, over-10s=0`）
+    5. `python tests/basic/verify_basic.py --ui-only --profile vue`：**43 passed, 0 failed**（`measured=26, max=3.326s, over-10s=0`）
+    6. `cmd /c "python tests/basic/verify_basic.py --ui-only --profile vm < NUL"`：**38 passed, 0 failed**（`measured=25, max=4.386s, over-10s=0`）
+  - 交付文件：`src/back/{api.at,db.at,repository.at,kanban_migrate.at,git_plans.at}`、`src/front/{types.at,workbench_view.at,workbench_store.at,app.at}`、`tests/basic/{verify_kanban_migration.py,ui_kanban_drive.mjs,vm_kanban_drive.py}`、`docs/specs/todo/kanban-migration.md`（SD-01 草案）。
+  - VM 根因闭环：`auto-ui-tool.exe` 的 `vm-session-stdin` 线程在继承的匿名管道上阻塞 `ReadFile(stdin)`，导致 Windows 串行化管道句柄并阻塞子进程 `python.exe` 初始化；在 `verify_kanban_migration.py` 注入 `stdin=subprocess.DEVNULL`（及 `verify_basic.py` 经 `< NUL` 运行）后双端 VM 全量通过。
 
 ## 10. 待澄清事项
 
