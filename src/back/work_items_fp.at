@@ -49,8 +49,119 @@ fn fp_is_blank(s str) bool {
     return t == ""
 }
 
+fn fp_days_in_month(y int, m int) int {
+    if m == 2 {
+        if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) {
+            return 29
+        }
+        return 28
+    }
+    if m == 4 || m == 6 || m == 9 || m == 11 {
+        return 30
+    }
+    return 31
+}
+
+fn fp_parse_digits(s str, start int, count int) int {
+    var v int = 0
+    var i int = 0
+    for i < count {
+        var cp int = s.char_at(start + i)
+        if cp < 48 || cp > 57 {
+            return -1
+        }
+        v = v * 10 + (cp - 48)
+        i = i + 1
+    }
+    return v
+}
+
+fn fp_is_valid_ymd(s str) bool {
+    if s.len() != 10 {
+        return false
+    }
+    if s.char_at(4) != 45 || s.char_at(7) != 45 {
+        return false
+    }
+    var y int = fp_parse_digits(s, 0, 4)
+    var m int = fp_parse_digits(s, 5, 2)
+    var d int = fp_parse_digits(s, 8, 2)
+    if y < 1970 || y > 9999 || m < 1 || m > 12 {
+        return false
+    }
+    var dim int = fp_days_in_month(y, m)
+    return d >= 1 && d <= dim
+}
+
+fn fp_pad2(n int) str {
+    if n < 10 {
+        return "0" + json.encode(n)
+    }
+    return json.encode(n)
+}
+
+fn fp_fmt_ymd(y int, m int, d int) str {
+    return json.encode(y) + "-" + fp_pad2(m) + "-" + fp_pad2(d)
+}
+
+fn fp_add_days_ymd(ymd str, delta int) str {
+    if fp_is_valid_ymd(ymd) == false {
+        return ""
+    }
+    var y int = fp_parse_digits(ymd, 0, 4)
+    var m int = fp_parse_digits(ymd, 5, 2)
+    var d int = fp_parse_digits(ymd, 8, 2)
+    var rem int = delta
+    for rem > 0 {
+        var dim int = fp_days_in_month(y, m)
+        if d < dim {
+            d = d + 1
+        } else {
+            d = 1
+            if m < 12 {
+                m = m + 1
+            } else {
+                m = 1
+                y = y + 1
+            }
+        }
+        rem = rem - 1
+    }
+    return fp_fmt_ymd(y, m, d)
+}
+
+fn fp_next_recurrence_date(ymd str, rule str) str {
+    if fp_is_valid_ymd(ymd) == false {
+        return ""
+    }
+    if rule == "daily" {
+        return fp_add_days_ymd(ymd, 1)
+    }
+    if rule == "weekly" {
+        return fp_add_days_ymd(ymd, 7)
+    }
+    if rule == "monthly" {
+        var y int = fp_parse_digits(ymd, 0, 4)
+        var m int = fp_parse_digits(ymd, 5, 2)
+        var d int = fp_parse_digits(ymd, 8, 2)
+        var ny int = y
+        var nm int = m + 1
+        if nm > 12 {
+            nm = 1
+            ny = y + 1
+        }
+        var dim int = fp_days_in_month(ny, nm)
+        var nd int = d
+        if nd > dim {
+            nd = dim
+        }
+        return fp_fmt_ymd(ny, nm, nd)
+    }
+    return ""
+}
+
 fn fp_empty_item_json() str {
-    return "{\"id\":0,\"kind\":\"\",\"title\":\"\",\"status\":\"\",\"parent_id\":0,\"due_date\":\"\",\"sort_order\":0,\"source_ref\":\"\",\"notes\":\"\",\"rev\":0,\"priority\":\"\",\"board_id\":\"\",\"created_at\":\"\",\"updated_at\":\"\"}"
+    return "{\"id\":0,\"kind\":\"\",\"title\":\"\",\"status\":\"\",\"parent_id\":0,\"due_date\":\"\",\"sort_order\":0,\"source_ref\":\"\",\"notes\":\"\",\"rev\":0,\"priority\":\"\",\"board_id\":\"\",\"created_at\":\"\",\"updated_at\":\"\",\"recurrence\":\"\",\"next_occurrence_id\":0}"
 }
 
 fn fp_err(code str, detail str) str {
@@ -138,7 +249,7 @@ fn fp_authorize(cred str, interface_version str, op str, scope str, need_scope b
 
 fn fp_read_item_json(db SqliteDb, id int) str {
     var id_s str = json.encode(id)
-    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, created_at, updated_at FROM work_items WHERE id=" + id_s)
+    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, created_at, updated_at, recurrence, next_occurrence_id FROM work_items WHERE id=" + id_s)
     if rows.len() == 0 {
         return ""
     }
@@ -157,7 +268,9 @@ fn fp_read_item_json(db SqliteDb, id int) str {
     var r_bid str = r[11]
     var r_created str = r[12]
     var r_updated str = r[13]
-    return "{\"id\":" + json.encode(r_id) + ",\"kind\":" + json.encode(r_kind) + ",\"title\":" + json.encode(r_title) + ",\"status\":" + json.encode(r_status) + ",\"parent_id\":" + json.encode(r_parent) + ",\"due_date\":" + json.encode(r_due) + ",\"sort_order\":" + json.encode(r_order) + ",\"source_ref\":" + json.encode(r_src) + ",\"notes\":" + json.encode(r_notes) + ",\"rev\":" + json.encode(r_rev) + ",\"priority\":" + json.encode(r_pri) + ",\"board_id\":" + json.encode(r_bid) + ",\"created_at\":" + json.encode(r_created) + ",\"updated_at\":" + json.encode(r_updated) + "}"
+    var r_rec str = r[14]
+    var r_next_occ int = fp_parse_int(r[15])
+    return "{\"id\":" + json.encode(r_id) + ",\"kind\":" + json.encode(r_kind) + ",\"title\":" + json.encode(r_title) + ",\"status\":" + json.encode(r_status) + ",\"parent_id\":" + json.encode(r_parent) + ",\"due_date\":" + json.encode(r_due) + ",\"sort_order\":" + json.encode(r_order) + ",\"source_ref\":" + json.encode(r_src) + ",\"notes\":" + json.encode(r_notes) + ",\"rev\":" + json.encode(r_rev) + ",\"priority\":" + json.encode(r_pri) + ",\"board_id\":" + json.encode(r_bid) + ",\"created_at\":" + json.encode(r_created) + ",\"updated_at\":" + json.encode(r_updated) + ",\"recurrence\":" + json.encode(r_rec) + ",\"next_occurrence_id\":" + json.encode(r_next_occ) + "}"
 }
 
 fn fp_next_id_on(db SqliteDb) int {
@@ -524,6 +637,28 @@ pub fn fp_set_done(cred str, interface_version str, attempt_id str, operation_id
     if up < 0 {
         db.exec("ROLLBACK")
         return fp_err("storage_unwritable", "update failed")
+    }
+    if done {
+        var r_rows List<List<str>> = db.query("SELECT kind, title, status, parent_id, due_date, source_ref, notes, priority, board_id, recurrence, next_occurrence_id FROM work_items WHERE id=" + item_s)
+        if r_rows.len() > 0 {
+            var rr = r_rows[0]
+            var r_due str = rr[4]
+            var r_rec str = rr[9]
+            var r_nocc int = fp_parse_int(rr[10])
+            if r_nocc == 0 && (r_rec == "daily" || r_rec == "weekly" || r_rec == "monthly") && fp_is_valid_ymd(r_due) {
+                var ndue str = fp_next_recurrence_date(r_due, r_rec)
+                if ndue != "" {
+                    var nid_new int = fp_next_id_on(db)
+                    var n_ord int = fp_tail_order(db, "todo")
+                    var nid_new_s str = json.encode(nid_new)
+                    var ins_rec int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, created_at, updated_at, recurrence, next_occurrence_id) VALUES(" + nid_new_s + ", " + fp_sql_str(rr[0]) + ", " + fp_sql_str(rr[1]) + ", 'todo', " + rr[3] + ", " + fp_sql_str(ndue) + ", " + json.encode(n_ord) + ", " + fp_sql_str(rr[5]) + ", " + fp_sql_str(rr[6]) + ", 1, " + fp_sql_str(rr[7]) + ", " + fp_sql_str(rr[8]) + ", datetime('now','localtime'), datetime('now','localtime'), " + fp_sql_str(r_rec) + ", 0)")
+                    if ins_rec >= 0 {
+                        fp_bump_next_id_on(db, nid_new)
+                        db.exec("UPDATE work_items SET next_occurrence_id=" + nid_new_s + " WHERE id=" + item_s)
+                    }
+                }
+            }
+        }
     }
     var after_js str = fp_read_item_json(db, item_id)
     var rc_js str = "{\"status\":\"committed\",\"operation_id\":" + json.encode(operation_id) + ",\"principal\":" + json.encode(principal) + ",\"op_kind\":\"set_done\",\"item_id\":" + item_s + ",\"rev\":" + nrev_s + ",\"scope\":" + json.encode(scope) + "}"

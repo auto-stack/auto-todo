@@ -10,7 +10,7 @@
 // 失败契约沿 TODO-001：load_err/action_err 原样呈现 err_code，绝不假报成功；
 // 失败保留输入（新建/编辑文本不清空）。
 
-use back.api: list_items, create_item, update_item, update_item_details, move_item, delete_item, list_links, create_link, delete_link, list_boards, create_board_card, update_board_card, get_git_board, get_git_source, get_preferences, set_preferences
+use back.api: list_items, create_item, create_scheduled_item, update_item, update_item_details, update_item_schedule, move_item, delete_item, list_links, create_link, delete_link, list_boards, create_board_card, update_board_card, get_git_board, get_git_source, get_preferences, set_preferences
 // VM 轨 store 方法之间不能互相调用（实测 Undefined variable: self），派生
 // 逻辑因此放在纯函数模块里，store 只在 handler 内调用一次。
 //
@@ -18,7 +18,7 @@ use back.api: list_items, create_item, update_item, update_item_details, move_it
 // Vue 侧 collect_use_module_fns 只认第一行的 imported_names，后面几行的函数
 // 被调用却不内联进 composable，也不报 R013，运行期
 // `ReferenceError: xxx is not defined`。link_label 曾因此掉进第三行而丢失。
-use workbench_view: build_tree, build_board, build_list, build_manual_board, build_git_tree, git_dep_label, archive_outcome_label, link_label, in_scope, parent_of, title_of, path_of, child_count, kind_label, status_label, rollup_label, blocked_badge, link_rows_for, link_candidates_for, parent_candidates_for
+use workbench_view: build_tree, build_board, build_list, build_manual_board, build_git_tree, git_dep_label, archive_outcome_label, link_label, in_scope, parent_of, title_of, path_of, child_count, kind_label, status_label, rollup_label, blocked_badge, recurrence_label, add_days_ymd_f, link_rows_for, link_candidates_for, parent_candidates_for
 
 // 树行：label = 缩进 + 标题，path = 祖先面包屑（视图直接读字段，无下标）
 type TreeRow {
@@ -35,6 +35,7 @@ type TreeRow {
     priority str
     rollup_label str
     blocked_label str
+    recurrence_label str
     chevron str
     child_label str
     has_children bool
@@ -55,6 +56,7 @@ type BoardRow {
     priority str
     rollup_label str
     blocked_label str
+    recurrence_label str
     notes str
     updated_at str
 }
@@ -71,6 +73,7 @@ type ListRow {
     priority str
     rollup_label str
     blocked_label str
+    recurrence_label str
     status_label str
 }
 
@@ -111,6 +114,8 @@ store WorkbenchStore {
         var sel_priority str = ""
         var sel_rollup str = ""
         var sel_blocked_label str = ""
+        var sel_recurrence str = ""
+        var sel_recurrence_label str = ""
         var sel_link_rows []LinkDisplayRow = []
         var sel_link_candidates []WorkItem = []
         var sel_parent_candidates []WorkItem = []
@@ -128,10 +133,12 @@ store WorkbenchStore {
         var new_title str = ""
         var new_kind str = "action"
         var new_due str = ""
+        var new_recurrence str = ""
         var creator_open bool = false
         var edit_open bool = false
         var edit_title str = ""
         var edit_due str = ""
+        var edit_recurrence str = ""
         var edit_status str = ""
         var edit_parent int = 0
         var confirm_delete bool = false
@@ -190,8 +197,9 @@ store WorkbenchStore {
         ToggleGitArchived, ToggleGitExpand(str), SelectGitItem(str), OpenGitSource,
         ToggleExpand(int), SelectItem(int),
         SetSearch(str), SetFilter(str),
-        OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), CreateNew,
-        OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), EditParent(int), CommitEdit,
+        OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), NewRecurrence(str), CreateNew,
+        OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), EditParent(int), EditRecurrence(str), CommitEdit,
+        ReschedulePlusOne,
         ToggleLinkPicker(str), CancelLinkPicker, PickLinkCandidate(int),
         SaveInitialView(str),
         AskDelete, CancelDelete, DeleteSelected,
@@ -352,6 +360,8 @@ store WorkbenchStore {
                         .sel_priority = it.priority
                         .sel_rollup = rollup_label(.items, it.id)
                         .sel_blocked_label = blocked_badge(.items, .links, it.id)
+                        .sel_recurrence = it.recurrence
+                        .sel_recurrence_label = recurrence_label(it.recurrence)
                         .sel_link_rows = link_rows_for(.items, .links, it.id)
                         .sel_link_candidates = link_candidates_for(.items, it.id)
                         .sel_parent_candidates = parent_candidates_for(.items, it.id)
@@ -373,6 +383,8 @@ store WorkbenchStore {
                 .sel_priority = ""
                 .sel_rollup = ""
                 .sel_blocked_label = ""
+                .sel_recurrence = ""
+                .sel_recurrence_label = ""
                 .sel_link_rows = []
                 .sel_link_candidates = []
                 .sel_parent_candidates = []
@@ -424,6 +436,8 @@ store WorkbenchStore {
                 .scope_label = "全部工作项"
             } else if s == "inbox" {
                 .scope_label = "收件箱"
+            } else if s == "upcoming" {
+                .scope_label = "近期 7 天"
             } else {
                 .scope_label = "今天"
             }
@@ -545,6 +559,8 @@ store WorkbenchStore {
                         .sel_priority = it.priority
                         .sel_rollup = rollup_label(.items, it.id)
                         .sel_blocked_label = blocked_badge(.items, .links, it.id)
+                        .sel_recurrence = it.recurrence
+                        .sel_recurrence_label = recurrence_label(it.recurrence)
                         .sel_link_rows = link_rows_for(.items, .links, it.id)
                         .sel_link_candidates = link_candidates_for(.items, it.id)
                         .sel_parent_candidates = parent_candidates_for(.items, it.id)
@@ -566,6 +582,8 @@ store WorkbenchStore {
                 .sel_priority = ""
                 .sel_rollup = ""
                 .sel_blocked_label = ""
+                .sel_recurrence = ""
+                .sel_recurrence_label = ""
                 .sel_link_rows = []
                 .sel_link_candidates = []
                 .sel_parent_candidates = []
@@ -605,6 +623,10 @@ store WorkbenchStore {
             .new_kind = k
         }
 
+        .NewRecurrence(rec) -> {
+            .new_recurrence = rec
+        }
+
         .CreateNew -> {
             if .new_title != "" {
                 var parent int = 0
@@ -615,9 +637,15 @@ store WorkbenchStore {
                         }
                     }
                 }
-                var r ItemResult = create_item(.new_kind, .new_title, parent, .new_due)
+                var r ItemResult = ItemResult { ok: false, err_code: "", err_detail: "", item: WorkItem { id: 0, kind: "", title: "", status: "", parent_id: 0, due_date: "", sort_order: 0, source_ref: "", notes: "", rev: 0, priority: "", board_id: "", updated_at: "", recurrence: "", next_occurrence_id: 0 } }
+                if .new_recurrence != "" {
+                    r = create_scheduled_item(.new_kind, .new_title, parent, .new_due, .new_recurrence)
+                } else {
+                    r = create_item(.new_kind, .new_title, parent, .new_due)
+                }
                 if r.ok {
                     .new_title = ""
+                    .new_recurrence = ""
                     .creator_open = false
                     .action_err = ""
                     var rr ItemsResult = list_items()
@@ -692,6 +720,8 @@ store WorkbenchStore {
                         .sel_priority = it.priority
                         .sel_rollup = rollup_label(.items, it.id)
                         .sel_blocked_label = blocked_badge(.items, .links, it.id)
+                        .sel_recurrence = it.recurrence
+                        .sel_recurrence_label = recurrence_label(it.recurrence)
                         .sel_link_rows = link_rows_for(.items, .links, it.id)
                         .sel_link_candidates = link_candidates_for(.items, it.id)
                         .sel_parent_candidates = parent_candidates_for(.items, it.id)
@@ -713,6 +743,8 @@ store WorkbenchStore {
                 .sel_priority = ""
                 .sel_rollup = ""
                 .sel_blocked_label = ""
+                .sel_recurrence = ""
+                .sel_recurrence_label = ""
                 .sel_link_rows = []
                 .sel_link_candidates = []
                 .sel_parent_candidates = []
@@ -737,12 +769,14 @@ store WorkbenchStore {
                 .edit_parent = parent_of(.items, .selected_id)
                 .edit_notes = ""
                 .edit_priority = ""
+                .edit_recurrence = ""
                 if .active_board_kind == "manual_native" {
                     .edit_priority = "P2"
                 }
                 for it in .items {
                     if it.id == .selected_id {
                         .edit_notes = it.notes
+                        .edit_recurrence = it.recurrence
                         if it.priority != "" {
                             .edit_priority = it.priority
                         }
@@ -771,6 +805,39 @@ store WorkbenchStore {
 
         .EditParent(pid) -> {
             .edit_parent = pid
+        }
+
+        .EditRecurrence(rec) -> {
+            .edit_recurrence = rec
+        }
+
+        .ReschedulePlusOne -> {
+            if .selected_id > 0 {
+                var base str = .sel_due
+                if base == "" {
+                    base = .today
+                }
+                var next_d str = add_days_ymd_f(base, 1)
+                if next_d != "" {
+                    var sr ItemResult = update_item_schedule(.selected_id, next_d, .sel_recurrence, 0)
+                    if sr.ok {
+                        .action_err = ""
+                        var rr ItemsResult = list_items()
+                        if rr.ok {
+                            .items = rr.items
+                            .today = rr.today
+                            .load_err = ""
+                        }
+                        .n_total = .items.len()
+                        .tree_rows = build_tree(.items, .links, .expanded, .scope, .today, .selected_id, .search_query, .filter_mode)
+                        .board_rows = build_board(.items, .links, .scope, .today, .search_query, .filter_mode)
+                        .list_rows = build_list(.items, .links, .scope, .today, .search_query, .filter_mode)
+                        .sel_due = next_d
+                    } else {
+                        .action_err = sr.err_code
+                    }
+                }
+            }
         }
 
         .SetSearch(q) -> {
@@ -885,11 +952,14 @@ store WorkbenchStore {
                     var r ItemResult = update_item(.selected_id, .edit_title, .edit_status, .edit_due, .edit_parent, rev)
                     if r.ok {
                         var dr ItemResult = update_item_details(.selected_id, .edit_notes, .edit_priority, 0)
-                        if dr.ok {
+                        var sr ItemResult = update_item_schedule(.selected_id, .edit_due, .edit_recurrence, 0)
+                        if dr.ok && sr.ok {
                             .edit_open = false
                             .action_err = ""
-                        } else {
+                        } else if dr.ok == false {
                             .action_err = dr.err_code
+                        } else {
+                            .action_err = sr.err_code
                         }
                         var rr ItemsResult = list_items()
                         if rr.ok {
@@ -1365,6 +1435,8 @@ store WorkbenchStore {
                         .sel_priority = it.priority
                         .sel_rollup = rollup_label(.items, it.id)
                         .sel_blocked_label = blocked_badge(.items, .links, it.id)
+                        .sel_recurrence = it.recurrence
+                        .sel_recurrence_label = recurrence_label(it.recurrence)
                         .sel_link_rows = link_rows_for(.items, .links, it.id)
                         .sel_link_candidates = link_candidates_for(.items, it.id)
                         .sel_parent_candidates = parent_candidates_for(.items, it.id)
@@ -1386,6 +1458,8 @@ store WorkbenchStore {
                 .sel_priority = ""
                 .sel_rollup = ""
                 .sel_blocked_label = ""
+                .sel_recurrence = ""
+                .sel_recurrence_label = ""
                 .sel_link_rows = []
                 .sel_link_candidates = []
                 .sel_parent_candidates = []
@@ -1483,6 +1557,8 @@ store WorkbenchStore {
                         .sel_priority = it.priority
                         .sel_rollup = rollup_label(.items, it.id)
                         .sel_blocked_label = blocked_badge(.items, .links, it.id)
+                        .sel_recurrence = it.recurrence
+                        .sel_recurrence_label = recurrence_label(it.recurrence)
                         .sel_link_rows = link_rows_for(.items, .links, it.id)
                         .sel_link_candidates = link_candidates_for(.items, it.id)
                         .sel_parent_candidates = parent_candidates_for(.items, it.id)
@@ -1504,6 +1580,8 @@ store WorkbenchStore {
                 .sel_priority = ""
                 .sel_rollup = ""
                 .sel_blocked_label = ""
+                .sel_recurrence = ""
+                .sel_recurrence_label = ""
                 .sel_link_rows = []
                 .sel_link_candidates = []
                 .sel_parent_candidates = []

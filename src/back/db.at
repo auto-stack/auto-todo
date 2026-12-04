@@ -114,6 +114,8 @@ fn item_of(js str) WorkItem {
         priority: json.as_string(json.get(it, "priority")),
         board_id: json.as_string(json.get(it, "board_id")),
         updated_at: json.as_string(json.get(it, "updated_at")),
+        recurrence: json.as_string(json.get(it, "recurrence")),
+        next_occurrence_id: json.as_int(json.get(it, "next_occurrence_id")),
     }
     return w
 }
@@ -628,4 +630,37 @@ pub fn get_preferences() PreferencesResult {
 pub fn set_preferences(initial_view str) PreferencesResult {
     var js str = repository.repo_preferences_put(initial_view)
     return pref_result_of(js)
+}
+
+pub fn create_scheduled_item(kind str, title str, parent_id int, due_date str, recurrence str) ItemResult {
+    var rj str = repository.repo_item_create_scheduled(kind, title, parent_id, due_date, recurrence)
+    return item_result_of(rj)
+}
+
+pub fn update_item_schedule(id int, due_date str, recurrence str, expected_rev int) ItemResult {
+    var rj str = repository.repo_item_update_schedule(id, due_date, recurrence, expected_rev)
+    return item_result_of(rj)
+}
+
+pub fn load_scheduled_items(from_date str, to_date str) ItemsResult {
+    var js str = repository.repo_items_scheduled(from_date, to_date)
+    var it = json.parse(js)
+    var items []WorkItem = []
+    var arr = json.get(it, "items")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var el = json.get_at(arr, i)
+        var eljs str = json.encode(el)
+        items.push(item_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ItemsResult = ItemsResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        items: items,
+        today: json.as_string(json.get(it, "today")),
+        next_id: json.as_int(json.get(it, "next_id")),
+    }
+    return r
 }

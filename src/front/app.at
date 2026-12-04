@@ -44,8 +44,9 @@ widget App {
         ToggleGitArchived, ToggleGitExpand(str), SelectGitItem(str), OpenGitSource,
         ToggleExpand(int), SelectItem(int),
         SetSearch(str), SetFilter(str),
-        OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), CreateNew,
-        OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), EditParent(int), CommitEdit,
+        OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), NewRecurrence(str), CreateNew,
+        OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), EditParent(int), EditRecurrence(str), CommitEdit,
+        ReschedulePlusOne,
         ToggleLinkPicker(str), CancelLinkPicker, PickLinkCandidate(int), AddDepends(int), AddContributes(int), RemoveLink(int),
         SaveInitialView(str),
         AskDelete, CancelDelete, DeleteSelected,
@@ -89,6 +90,12 @@ widget App {
                     style: if .store.active_board_id == "" && .store.scope == "today" { nav_item_on } else { nav_item }
                     icon (name: "calendar", size: 16)
                     text "今天" { style: "text-sm" }
+                }
+                button {
+                    onclick: .SetScope("upcoming")
+                    style: if .store.active_board_id == "" && .store.scope == "upcoming" { nav_item_on } else { nav_item }
+                    icon (name: "calendar-days", size: 16)
+                    text "近期 7 天" { style: "text-sm" }
                 }
                 button {
                     onclick: .SetScope("all")
@@ -297,6 +304,30 @@ widget App {
                                 style: ghost_btn
                             }
                         }
+                        row {
+                            style: "items-center gap-1"
+                            text "重复" { style: "text-xs text-muted-foreground pr-1" }
+                            button {
+                                onclick: .NewRecurrence("")
+                                style: if .store.new_recurrence == "" { chip_on } else { chip }
+                                text "不重复" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .NewRecurrence("daily")
+                                style: if .store.new_recurrence == "daily" { chip_on } else { chip }
+                                text "每天" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .NewRecurrence("weekly")
+                                style: if .store.new_recurrence == "weekly" { chip_on } else { chip }
+                                text "每周" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .NewRecurrence("monthly")
+                                style: if .store.new_recurrence == "monthly" { chip_on } else { chip }
+                                text "每月" { style: "text-xs" }
+                            }
+                        }
                     }
                 }
 
@@ -364,6 +395,9 @@ widget App {
                                             // 非「待开始」的行显示状态，看板换列后树里能立刻看到
                                             if tr.status != "todo" {
                                                 text tr.status_label { style: "text-xs text-muted-foreground" }
+                                            }
+                                            if tr.recurrence_label != "" {
+                                                text tr.recurrence_label { style: "text-xs px-1.5 py-0.5 rounded bg-primary/10 text-primary" }
                                             }
                                             if tr.due_date != "" {
                                                 text tr.due_date { style: "text-xs text-muted-foreground" }
@@ -663,6 +697,9 @@ widget App {
                                                     text lr.rollup_label { style: "text-xs text-primary" }
                                                 }
                                                 text lr.status_label { style: "text-xs text-muted-foreground" }
+                                                if lr.recurrence_label != "" {
+                                                    text lr.recurrence_label { style: "text-xs px-1.5 py-0.5 rounded bg-primary/10 text-primary" }
+                                                }
                                                 if lr.due_label != "" {
                                                     text lr.due_label { style: "text-xs text-muted-foreground" }
                                                 }
@@ -1333,6 +1370,30 @@ widget App {
                                             }
                                         }
                                     }
+                                    text "重复规则" { style: "text-xs text-muted-foreground" }
+                                    row {
+                                        style: "items-center gap-1"
+                                        button {
+                                            onclick: .EditRecurrence("")
+                                            style: if .store.edit_recurrence == "" { chip_on } else { chip }
+                                            text "不重复" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditRecurrence("daily")
+                                            style: if .store.edit_recurrence == "daily" { chip_on } else { chip }
+                                            text "每天" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditRecurrence("weekly")
+                                            style: if .store.edit_recurrence == "weekly" { chip_on } else { chip }
+                                            text "每周" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditRecurrence("monthly")
+                                            style: if .store.edit_recurrence == "monthly" { chip_on } else { chip }
+                                            text "每月" { style: "text-xs" }
+                                        }
+                                    }
                                     row {
                                         style: "items-center gap-2 pt-1"
                                         button "保存" {
@@ -1352,10 +1413,24 @@ widget App {
                                     row {
                                         style: "items-center justify-between"
                                         text "日期" { style: "text-xs text-muted-foreground" }
-                                        if .store.sel_due != "" {
-                                            text .store.sel_due { style: "text-xs text-foreground" }
-                                        } else {
-                                            text "未安排" { style: "text-xs text-muted-foreground" }
+                                        row {
+                                            style: "items-center gap-1.5 w-auto"
+                                            if .store.sel_due != "" {
+                                                text .store.sel_due { style: "text-xs text-foreground" }
+                                            } else {
+                                                text "未安排" { style: "text-xs text-muted-foreground" }
+                                            }
+                                            button "+1天" {
+                                                onclick: .ReschedulePlusOne
+                                                style: ghost_btn
+                                            }
+                                        }
+                                    }
+                                    if .store.sel_recurrence_label != "" {
+                                        row {
+                                            style: "items-center justify-between"
+                                            text "重复" { style: "text-xs text-muted-foreground" }
+                                            text .store.sel_recurrence_label { style: "text-xs text-primary font-medium" }
                                         }
                                     }
                                     row {
@@ -1640,6 +1715,10 @@ widget App {
             store.NewKind(k)
         }
 
+        .NewRecurrence(rec) -> {
+            store.NewRecurrence(rec)
+        }
+
         .CreateNew -> {
             store.CreateNew()
         }
@@ -1666,6 +1745,14 @@ widget App {
 
         .EditParent(pid) -> {
             store.EditParent(pid)
+        }
+
+        .EditRecurrence(rec) -> {
+            store.EditRecurrence(rec)
+        }
+
+        .ReschedulePlusOne -> {
+            store.ReschedulePlusOne()
         }
 
         .ToggleLinkPicker(k) -> {

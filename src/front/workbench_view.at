@@ -287,7 +287,96 @@ pub fn str_contains_ci(hay str, needle str) bool {
     return false
 }
 
-/// 范围判定：all / inbox（无父行动项）/ today（到期于今日或更早未完成）。
+/// 工作项重复规则的中文标签。
+pub fn recurrence_label(r str) str {
+    if r == "daily" {
+        return "每天"
+    }
+    if r == "weekly" {
+        return "每周"
+    }
+    if r == "monthly" {
+        return "每月"
+    }
+    return ""
+}
+
+fn parse_digits_f(s str, start int, count int) int {
+    var digits str = "0123456789"
+    var v int = 0
+    var i int = 0
+    while i < count {
+        var ch = s.char_at(start + i)
+        var d int = -1
+        var k int = 0
+        while k < 10 {
+            if ch == digits.char_at(k) {
+                d = k
+            }
+            k = k + 1
+        }
+        if d < 0 {
+            return -1
+        }
+        v = v * 10 + d
+        i = i + 1
+    }
+    return v
+}
+
+fn days_in_month_f(y int, m int) int {
+    if m == 2 {
+        if (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0) {
+            return 29
+        }
+        return 28
+    }
+    if m == 4 || m == 6 || m == 9 || m == 11 {
+        return 30
+    }
+    return 31
+}
+
+fn pad2_f(n int) str {
+    if n < 10 {
+        return f"0${n}"
+    }
+    return f"${n}"
+}
+
+/// 纯日期加法（Vue/VM 双端一致，不依赖平台 charAt/char_at 差异）。
+pub fn add_days_ymd_f(ymd str, delta int) str {
+    if ymd.len() != 10 {
+        return ""
+    }
+    var y int = parse_digits_f(ymd, 0, 4)
+    var m int = parse_digits_f(ymd, 5, 2)
+    var d int = parse_digits_f(ymd, 8, 2)
+    if y < 1970 || m < 1 || m > 12 || d < 1 || d > 31 {
+        return ""
+    }
+    var rem int = delta
+    while rem > 0 {
+        var dim int = days_in_month_f(y, m)
+        if d < dim {
+            d = d + 1
+        } else {
+            d = 1
+            if m < 12 {
+                m = m + 1
+            } else {
+                m = 1
+                y = y + 1
+            }
+        }
+        rem = rem - 1
+    }
+    var mm str = pad2_f(m)
+    var dd str = pad2_f(d)
+    return f"${y}-${mm}-${dd}"
+}
+
+/// 范围判定：all / inbox（无父行动项）/ today（到期于今日或更早未完成）/ upcoming（未来 7 天未完成）。
 pub fn in_scope(it WorkItem, scope_key str, today_str str) bool {
     if scope_key == "inbox" {
         if it.kind != "action" {
@@ -306,6 +395,16 @@ pub fn in_scope(it WorkItem, scope_key str, today_str str) bool {
             return false
         }
         return it.due_date <= today_str
+    }
+    if scope_key == "upcoming" {
+        if it.status == "done" || it.due_date == "" || today_str == "" {
+            return false
+        }
+        var end7 str = add_days_ymd_f(today_str, 7)
+        if end7 == "" {
+            return false
+        }
+        return it.due_date >= today_str && it.due_date <= end7
     }
     return true
 }
@@ -525,6 +624,7 @@ pub fn build_tree(all_items []WorkItem, all_links []ItemLink, open_ids []int, sc
                             priority: it.priority,
                             rollup_label: rollup_label(all_items, it.id),
                             blocked_label: blocked_badge(all_items, all_links, it.id),
+                            recurrence_label: recurrence_label(it.recurrence),
                             chevron: "·",
                             child_label: "",
                             has_children: false,
@@ -601,6 +701,7 @@ pub fn build_board(all_items []WorkItem, all_links []ItemLink, scope_key str, to
                 priority: it.priority,
                 rollup_label: rollup_label(all_items, it.id),
                 blocked_label: blocked_badge(all_items, all_links, it.id),
+                recurrence_label: recurrence_label(it.recurrence),
                 notes: it.notes,
                 updated_at: it.updated_at,
             }
@@ -640,6 +741,7 @@ pub fn build_list(all_items []WorkItem, all_links []ItemLink, scope_key str, tod
                 priority: it.priority,
                 rollup_label: rollup_label(all_items, it.id),
                 blocked_label: blocked_badge(all_items, all_links, it.id),
+                recurrence_label: recurrence_label(it.recurrence),
                 status_label: status_label(it.status),
             }
             rows.push(lr)
@@ -685,6 +787,7 @@ pub fn build_manual_board(all_items []WorkItem, board_key str) []BoardRow {
                 priority: pri,
                 rollup_label: "",
                 blocked_label: "",
+                recurrence_label: "",
                 notes: it.notes,
                 updated_at: it.updated_at,
             }

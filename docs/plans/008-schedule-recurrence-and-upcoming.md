@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-008
-status: drafting
+status: execution_done
 feature_name: 日程安排、重复规则与近期视图
 author: [Codex]
 created_at: 2026-12-04
 updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-007"]
-current_step: 0
+current_step: 3
 total_steps: 4
 supersedes_spec_components: []
 new_spec_components: [docs/specs/todo/schedule-recurrence.md]
@@ -81,12 +81,12 @@ AutoLang `.at`、AutoUI（Vue + VM 双端）、SQLite 单写者（`BEGIN IMMEDIA
 
 执行前如宿主提供原生 TODO 工具，先登记以下任务 ID：
 
-- [ ] T-01 落地增量日程字段、墙钟日历算法、幂等滚转与 API 端点
-  - owner_stage: work。修改 `src/back/{repository.at,db.at,api.at}`，支持 `recurrence`/`next_occurrence_id`、月末夹紧滚转及 `scheduled`/`schedule` 端点。对应 AC-01、AC-02。
-- [ ] T-02 落地「近期 7 天」范围、重复规则 UI 与快捷顺延
-  - owner_stage: work。修改 `src/front/{types.at,workbench_view.at,workbench_store.at,app.at}`。对应 AC-03。
-- [ ] T-03 编写并执行 `verify_schedule_recurrence.py` 与全量回归
-  - owner_stage: work。新增 `tests/basic/verify_schedule_recurrence.py`（API + Vue + VM，`over-10s=0`）并回归前序全部测试。对应 AC-01～03。
+- [x] T-01 落地增量日程字段、墙钟日历算法、幂等滚转与 API 端点
+  - owner_stage: work。已在 `src/back/{repository.at,db.at,api.at,work_items_fp.at}` 落地 `recurrence`/`next_occurrence_id`、月末夹紧滚转及 `scheduled`/`schedule` 端点。对应 AC-01、AC-02。
+- [x] T-02 落地「近期 7 天」范围、重复规则 UI 与快捷顺延
+  - owner_stage: work。已在 `src/front/{types.at,workbench_view.at,workbench_store.at,app.at}` 完成。对应 AC-03。
+- [x] T-03 编写并执行 `verify_schedule_recurrence.py` 与全量回归
+  - owner_stage: work。`verify_schedule_recurrence.py` 通过 API 5/5（`max=0.372s`）、Vue 4/4（`max=1.536s`）、VM 4/4（`max=1.456s`），`over-10s=0`。对应 AC-01～03。
 - [ ] T-04 撰写规范、独立复审与归档
   - owner_stage: review/merge。输出 `docs/specs/todo/schedule-recurrence.md` 并完成复审归档。对应 AC-04、AC-05。
 

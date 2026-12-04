@@ -53,6 +53,8 @@ pub type WorkItem = {
     priority: str
     board_id: str
     updated_at: str
+    recurrence: str
+    next_occurrence_id: int
 }
 
 /// 工作项全量读取：today 由服务端给出（前端不持时钟），next_id 供诊断。
@@ -328,6 +330,27 @@ pub fn create_item(kind str, title str, parent_id int, due_date str) ItemResult 
 #[api(method = "PUT", path = "/api/items/:id")]
 pub fn update_item(id int, title str, status str, due_date str, parent_id int, expected_rev int) ItemResult {
     return db.update_item(id, title, status, due_date, parent_id, expected_rev)
+}
+
+/// Create a work item with schedule & recurrence (daily|weekly|monthly)
+/// POST /api/items/scheduled
+#[api(method = "POST", path = "/api/items/scheduled")]
+pub fn create_scheduled_item(kind str, title str, parent_id int, due_date str, recurrence str) ItemResult {
+    return db.create_scheduled_item(kind, title, parent_id, due_date, recurrence)
+}
+
+/// Update a work item's due_date and recurrence (optimistic rev when expected_rev > 0)
+/// PUT /api/items/:id/schedule
+#[api(method = "PUT", path = "/api/items/:id/schedule")]
+pub fn update_item_schedule(id int, due_date str, recurrence str, expected_rev int) ItemResult {
+    return db.update_item_schedule(id, due_date, recurrence, expected_rev)
+}
+
+/// Query native non-board work items whose due_date intersects [from_date, to_date]
+/// GET /api/items/scheduled
+#[api(method = "GET", path = "/api/items/scheduled")]
+pub fn list_scheduled_items(from_date str, to_date str) ItemsResult {
+    return db.load_scheduled_items(from_date, to_date)
 }
 
 /// Update a work item's notes & priority (optimistic rev when expected_rev > 0)

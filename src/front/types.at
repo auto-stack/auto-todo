@@ -40,6 +40,8 @@ type WorkItem {
     priority str
     board_id str
     updated_at str
+    recurrence str
+    next_occurrence_id int
 }
 
 type ItemsResult {
