@@ -160,10 +160,17 @@ fn row_to_todo_json(row List<str>) str {
 
 /// 对单个库文件做结构校验：连接 + quick_check。返回 "" 或 "corrupt"/"storage_unwritable"。
 /// 独立函数作用域保证连接 RAII 关闭，供恢复路径在无连接时拷贝文件。
+pub fn fs_exists(p str) bool {
+    if fs.exists(p) {
+        return true
+    }
+    return false
+}
+
 fn verify_db_file(path str) str {
     var db SqliteDb = sqlite.open(path)
     db.exec("PRAGMA busy_timeout=3000")
-    if fs.exists(path) == false {
+    if fs_exists(path) == false {
         // sqlite.open 失败会静默回退内存库——真实文件未建立即不可用
         return "storage_unwritable"
     }
@@ -189,7 +196,7 @@ fn ensure_schema() str {
     }
     var db SqliteDb = sqlite.open(db_path())
     db.exec("PRAGMA busy_timeout=3000")
-    if fs.exists(db_path()) == false {
+    if fs_exists(db_path()) == false {
         // sqlite.open 失败静默回退内存库——真实文件未建立即不可用
         return "storage_unwritable"
     }
@@ -477,7 +484,7 @@ pub fn open_repository() str {
 fn try_recover() str {
     var mp str = db_path()
     var bp str = bak_path()
-    if fs.exists(bp) == false {
+    if fs_exists(bp) == false {
         return "corrupt"
     }
     if verify_db_file(bp) != "" {
@@ -774,7 +781,10 @@ fn links_rows_json(rows List<List<str>>) str {
 pub fn repo_items() str {
     var oerr str = open_repository()
     if oerr != "" {
-        return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"err_detail\":" + json.encode(sqlite.last_error()) + ",\"items\":[],\"today\":\"\",\"next_id\":0}"
+        var det str = sqlite.last_error()
+        var ec str = json.encode(oerr)
+        var ed str = json.encode(det)
+        return "{\"ok\":false,\"err_code\":" + ec + ",\"err_detail\":" + ed + ",\"items\":[],\"today\":\"\",\"next_id\":0}"
     }
     var db SqliteDb = sqlite.open(db_path())
     var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, updated_at, recurrence, next_occurrence_id FROM work_items ORDER BY sort_order ASC, id ASC")
@@ -796,7 +806,10 @@ pub fn repo_items() str {
 pub fn repo_links() str {
     var oerr str = open_repository()
     if oerr != "" {
-        return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"err_detail\":" + json.encode(sqlite.last_error()) + ",\"links\":[]}"
+        var det str = sqlite.last_error()
+        var ec str = json.encode(oerr)
+        var ed str = json.encode(det)
+        return "{\"ok\":false,\"err_code\":" + ec + ",\"err_detail\":" + ed + ",\"links\":[]}"
     }
     var db SqliteDb = sqlite.open(db_path())
     var rows List<List<str>> = db.query("SELECT id, from_id, to_id, kind FROM item_links ORDER BY id ASC")
@@ -1486,7 +1499,10 @@ pub fn repo_status() str {
         s = s + "false"
     }
     s = s + ",\"err_code\":" + json.encode(oerr)
-    s = s + ",\"err_detail\":" + json.encode(sqlite.last_error())
+    var det str = sqlite.last_error()
+    var bak_ex bool = fs_exists(bak_path())
+    var v1_ex bool = fs_exists(v1_snapshot_path())
+    s = s + ",\"err_detail\":" + json.encode(det)
     s = s + ",\"data_dir\":" + json.encode(dir)
     s = s + ",\"db_path\":" + json.encode(db_path())
     s = s + ",\"schema_v\":" + json.encode(sv)
@@ -1495,8 +1511,8 @@ pub fn repo_status() str {
     s = s + ",\"links\":" + json.encode(links)
     s = s + ",\"next_id\":" + json.encode(nid)
     s = s + ",\"today\":" + json.encode(today)
-    s = s + ",\"backup_exists\":" + json.encode(fs.exists(bak_path()))
-    s = s + ",\"v1_snapshot_exists\":" + json.encode(fs.exists(v1_snapshot_path()))
+    s = s + ",\"backup_exists\":" + json.encode(bak_ex)
+    s = s + ",\"v1_snapshot_exists\":" + json.encode(v1_ex)
     s = s + ",\"fault\":" + json.encode(fault())
     s = s + "}"
     return s

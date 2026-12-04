@@ -37,8 +37,7 @@ pub fn load_todos() LoadResult {
     var arr = json.get(it, "todos")
     var n int = json.len(arr)
     for i in 0..n {
-        var el = json.get_at(arr, i)
-        var eljs str = json.encode(el)
+        var eljs str = json.encode(json.get_at(arr, i))
         todos.push(todo_of(eljs))
     }
     var ok_txt str = json.encode(json.get(it, "ok"))
@@ -128,8 +127,7 @@ pub fn load_items() ItemsResult {
     var arr = json.get(it, "items")
     var n int = json.len(arr)
     for i in 0..n {
-        var el = json.get_at(arr, i)
-        var eljs str = json.encode(el)
+        var eljs str = json.encode(json.get_at(arr, i))
         items.push(item_of(eljs))
     }
     var ok_txt str = json.encode(json.get(it, "ok"))
@@ -200,8 +198,7 @@ pub fn load_links() LinksResult {
     var arr = json.get(it, "links")
     var n int = json.len(arr)
     for i in 0..n {
-        var el = json.get_at(arr, i)
-        var eljs str = json.encode(el)
+        var eljs str = json.encode(json.get_at(arr, i))
         links.push(link_of(eljs))
     }
     var ok_txt str = json.encode(json.get(it, "ok"))
@@ -527,16 +524,14 @@ fn fp_result_of(js str) FpWorkItemsResult {
     var arr = json.get(it, "items")
     var n int = json.len(arr)
     for i in 0..n {
-        var el = json.get_at(arr, i)
-        var eljs str = json.encode(el)
+        var eljs str = json.encode(json.get_at(arr, i))
         items.push(item_of(eljs))
     }
     var cands []WorkItem = []
     var carr = json.get(it, "candidates")
     var cn int = json.len(carr)
     for j in 0..cn {
-        var cel = json.get_at(carr, j)
-        var celjs str = json.encode(cel)
+        var celjs str = json.encode(json.get_at(carr, j))
         cands.push(item_of(celjs))
     }
     var rc_v = json.get(it, "receipt")
@@ -669,8 +664,7 @@ pub fn load_scheduled_items(from_date str, to_date str) ItemsResult {
     var arr = json.get(it, "items")
     var n int = json.len(arr)
     for i in 0..n {
-        var el = json.get_at(arr, i)
-        var eljs str = json.encode(el)
+        var eljs str = json.encode(json.get_at(arr, i))
         items.push(item_of(eljs))
     }
     var ok_txt str = json.encode(json.get(it, "ok"))

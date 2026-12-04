@@ -1,205 +1,7 @@
-// front/types.at — Frontend type definitions (mirror of back/api.at)
-// Duplicated to avoid circular import issues (same pattern as 015-notes).
-//
-// TODO-004：工作项视图模型。status 即看板列（todo/doing/review/done）；
-// 派生数据由 store 物化（.at 视图不能调函数——Plan 402），视图只读字段。
+// front/types.at — Frontend-only view-model types (TreeRow / BoardRow / ListRow / GitTreeRow / LinkDisplayRow).
+// Backend contract types (WorkItem, ItemLink, BoardSummary, Git*, *Result) are imported from back.api.
 
-type Todo {
-    id int
-    text str
-    done bool
-}
-
-// TODO-001：结构化结果契约（AC-03）——读取/变更失败以 ok=false + err_code
-// 呈现，前端不把失败当成功，也不静默清空用户输入。
-type LoadResult {
-    ok bool
-    err_code str
-    todos []Todo
-}
-
-type MutationResult {
-    ok bool
-    err_code str
-    err_detail str
-    todo Todo
-    count int
-}
-
-type WorkItem {
-    id int
-    kind str
-    title str
-    status str
-    parent_id int
-    due_date str
-    sort_order int
-    source_ref str
-    notes str
-    rev int
-    priority str
-    board_id str
-    updated_at str
-    recurrence str
-    next_occurrence_id int
-}
-
-type ItemsResult {
-    ok bool
-    err_code str
-    err_detail str
-    items []WorkItem
-    today str
-    next_id int
-}
-
-type ItemResult {
-    ok bool
-    err_code str
-    err_detail str
-    item WorkItem
-}
-
-type ItemLink {
-    id int
-    from_id int
-    to_id int
-    kind str
-}
-
-type LinksResult {
-    ok bool
-    err_code str
-    err_detail str
-    links []ItemLink
-}
-
-type LinkResult {
-    ok bool
-    err_code str
-    err_detail str
-    link ItemLink
-}
-
-type BoardSummary {
-    id str
-    title str
-    kind str
-    source_state str
-    source_root str
-    source_error str
-    card_count int
-    archived_count int
-    diag_count int
-}
-
-type BoardsResult {
-    ok bool
-    err_code str
-    err_detail str
-    boards []BoardSummary
-}
-
-type ImportReceipt {
-    id int
-    source_board_id str
-    target_board_id str
-    source_path str
-    snapshot_sha256 str
-    card_count int
-    status str
-    detail str
-    mapping_json str
-    created_at str
-}
-
-type ImportReceiptResult {
-    ok bool
-    err_code str
-    err_detail str
-    replayed bool
-    receipt ImportReceipt
-    diff_json str
-}
-
-type ReceiptsResult {
-    ok bool
-    err_code str
-    err_detail str
-    receipts []ImportReceipt
-}
-
-type GitCard {
-    stable_id str
-    plan_id str
-    title str
-    column str
-    badge str
-    archive_outcome str
-    current_step int
-    total_steps int
-    progress str
-    updated_at str
-    archived bool
-    rel_path str
-    abs_path str
-    duplicate bool
-}
-
-type GitNode {
-    stable_id str
-    parent_id str
-    kind str
-    title str
-    status str
-    badge str
-    progress str
-    rel_path str
-    anchor str
-    line_no int
-}
-
-type GitLink {
-    from_id str
-    to_id str
-    kind str
-}
-
-type GitDiag {
-    kind str
-    stable_id str
-    detail str
-}
-
-type GitBoardResult {
-    ok bool
-    err_code str
-    err_detail str
-    board_id str
-    title str
-    state str
-    source_root str
-    source_error str
-    count_active int
-    count_archived int
-    cards []GitCard
-    nodes []GitNode
-    links []GitLink
-    diagnostics []GitDiag
-}
-
-type SourceDocResult {
-    ok bool
-    err_code str
-    err_detail str
-    board_id str
-    rel_path str
-    abs_path str
-    content str
-    line_count int
-}
-
-type GitTreeRow {
+pub type GitTreeRow {
     stable_id str
     label str
     kind str
@@ -222,11 +24,68 @@ type PreferencesResult {
     source str
 }
 
-type LinkDisplayRow {
+pub type LinkDisplayRow {
     id int
     kind str
     kind_label str
     arrow str
     target_title str
     label str
+}
+
+// 树行：label = 缩进 + 标题，path = 祖先面包屑（视图直接读字段，无下标）
+pub type TreeRow {
+    id int
+    label str
+    path str
+    depth int
+    kind str
+    kind_label str
+    kind_icon str
+    status str
+    status_label str
+    due_date str
+    priority str
+    rollup_label str
+    blocked_label str
+    recurrence_label str
+    chevron str
+    child_label str
+    has_children bool
+    is_open bool
+    indent_style str
+    row_cls str
+}
+
+// 看板行：col 为该行所属列，pos 为列内序号
+pub type BoardRow {
+    id int
+    title str
+    meta str
+    kind_icon str
+    col str
+    pos int
+    due_label str
+    priority str
+    rollup_label str
+    blocked_label str
+    recurrence_label str
+    notes str
+    updated_at str
+}
+
+// 清单行：group = next|done
+pub type ListRow {
+    id int
+    title str
+    group str
+    kind_icon str
+    done_mark str
+    parent_label str
+    due_label str
+    priority str
+    rollup_label str
+    blocked_label str
+    recurrence_label str
+    status_label str
 }

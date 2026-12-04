@@ -53,6 +53,7 @@ python tests/basic/verify_basic.py --profile vue   # API 全量 + v1 升级 + �
 python tests/basic/verify_basic.py --profile vm    # API 全量 + v1 升级 + 关系 + 隔离 + VM 真实 UI（AutoUI MCP）
 python tests/basic/verify_basic.py --api-only      # API/升级/关系/存储/恢复/故障/schema/隔离/负控电池
 python tests/basic/verify_basic.py --profile vue --cold-prep   # TD-01：清本仓自有生成物后冷首启
+python tests/ace_acceptance.py -v                  # ACE 包面验收（PLAN-064 AC-A13）
 ```
 
 TODO-004 用例对应：V-01 = `upgrade_battery`（旧 ID/原文/完成态保留、快照、水位、

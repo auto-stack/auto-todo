@@ -204,7 +204,7 @@ fn fp_authorize(cred str, interface_version str, op str, scope str, need_scope b
         return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"missing credential\"}"
     }
     var pp str = fp_policy_path()
-    if fs.exists(pp) == false || fs.is_dir(pp) {
+    if repository.fs_exists(pp) == false || fs.is_dir(pp) {
         return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"policy file absent\"}"
     }
     var raw str = fs.read_text(pp)

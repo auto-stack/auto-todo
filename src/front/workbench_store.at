@@ -10,7 +10,7 @@
 // 失败契约沿 TODO-001：load_err/action_err 原样呈现 err_code，绝不假报成功；
 // 失败保留输入（新建/编辑文本不清空）。
 
-use back.api: list_items, create_item, create_scheduled_item, update_item, update_item_details, update_item_schedule, move_item, delete_item, list_links, create_link, delete_link, list_boards, create_board_card, update_board_card, get_git_board, get_git_source, get_preferences, set_preferences
+use back.api: list_items, create_item, create_scheduled_item, update_item, update_item_details, update_item_schedule, move_item, delete_item, list_links, create_link, delete_link, list_boards, create_board_card, update_board_card, get_git_board, get_git_source, get_preferences, set_preferences, WorkItem, ItemLink, BoardSummary, GitCard, GitNode, GitLink, GitDiag, PreferencesResult, ItemsResult, LinksResult, BoardsResult, ItemResult, LinkResult, MutationResult, GitBoardResult, SourceDocResult
 // VM 轨 store 方法之间不能互相调用（实测 Undefined variable: self），派生
 // 逻辑因此放在纯函数模块里，store 只在 handler 内调用一次。
 //
@@ -19,63 +19,7 @@ use back.api: list_items, create_item, create_scheduled_item, update_item, updat
 // 被调用却不内联进 composable，也不报 R013，运行期
 // `ReferenceError: xxx is not defined`。link_label 曾因此掉进第三行而丢失。
 use workbench_view: build_tree, build_board, build_list, build_manual_board, build_git_tree, git_dep_label, archive_outcome_label, link_label, in_scope, parent_of, title_of, path_of, child_count, kind_label, status_label, rollup_label, blocked_badge, recurrence_label, add_days_ymd_f, link_rows_for, link_candidates_for, parent_candidates_for
-
-// 树行：label = 缩进 + 标题，path = 祖先面包屑（视图直接读字段，无下标）
-type TreeRow {
-    id int
-    label str
-    path str
-    depth int
-    kind str
-    kind_label str
-    kind_icon str
-    status str
-    status_label str
-    due_date str
-    priority str
-    rollup_label str
-    blocked_label str
-    recurrence_label str
-    chevron str
-    child_label str
-    has_children bool
-    is_open bool
-    indent_style str
-    row_cls str
-}
-
-// 看板行：col 为该行所属列，pos 为列内序号
-type BoardRow {
-    id int
-    title str
-    meta str
-    kind_icon str
-    col str
-    pos int
-    due_label str
-    priority str
-    rollup_label str
-    blocked_label str
-    recurrence_label str
-    notes str
-    updated_at str
-}
-
-// 清单行：group = next|done
-type ListRow {
-    id int
-    title str
-    group str
-    kind_icon str
-    done_mark str
-    parent_label str
-    due_label str
-    priority str
-    rollup_label str
-    blocked_label str
-    recurrence_label str
-    status_label str
-}
+use types: TreeRow, BoardRow, ListRow, LinkDisplayRow, GitTreeRow
 
 store WorkbenchStore {
     model {
@@ -211,7 +155,7 @@ store WorkbenchStore {
 
     on {
         .Init -> {
-                var pref PreferencesResult = get_preferences()
+                var pref PreferencesResult = get_preferences().await
                 if pref.ok && pref.initial_view != "" {
                     .view_mode = pref.initial_view
                     if .view_mode == "board" {
@@ -222,7 +166,7 @@ store WorkbenchStore {
                         .view_label = "路线树"
                     }
                 }
-                var rr ItemsResult = list_items()
+                var rr ItemsResult = list_items().await
                 if rr.ok {
                     .items = rr.items
                     .today = rr.today
@@ -232,11 +176,11 @@ store WorkbenchStore {
                     .today = ""
                     .load_err = rr.err_code
                 }
-                var llr LinksResult = list_links()
+                var llr LinksResult = list_links().await
                 if llr.ok {
                     .links = llr.links
                 }
-                var br BoardsResult = list_boards()
+                var br BoardsResult = list_boards().await
                 if br.ok {
                     .boards = br.boards
                 }
@@ -275,7 +219,7 @@ store WorkbenchStore {
 
         // 重取全量工作项 + 关系；失败保留错误码，绝不冒充空数据成功
         .Refresh -> {
-            var r ItemsResult = list_items()
+            var r ItemsResult = list_items().await
             if r.ok {
                 .items = r.items
                 .today = r.today
@@ -285,11 +229,11 @@ store WorkbenchStore {
                 .today = ""
                 .load_err = r.err_code
             }
-            var lr LinksResult = list_links()
+            var lr LinksResult = list_links().await
             if lr.ok {
                 .links = lr.links
             }
-            var br BoardsResult = list_boards()
+            var br BoardsResult = list_boards().await
             if br.ok {
                 .boards = br.boards
             }
@@ -443,7 +387,7 @@ store WorkbenchStore {
             }
             // 切范围同时重取：范围按钮是用户触手可及的唯一同步点（Init 之外），
             // 外部写入（其他窗口 / 命令行 / 测试夹具）后切一次范围即可看到。
-            var sr ItemsResult = list_items()
+            var sr ItemsResult = list_items().await
             if sr.ok {
                 .items = sr.items
                 .today = sr.today
@@ -453,11 +397,11 @@ store WorkbenchStore {
                 .today = ""
                 .load_err = sr.err_code
             }
-            var slr LinksResult = list_links()
+            var slr LinksResult = list_links().await
             if slr.ok {
                 .links = slr.links
             }
-            var br BoardsResult = list_boards()
+            var br BoardsResult = list_boards().await
             if br.ok {
                 .boards = br.boards
             }
@@ -639,16 +583,16 @@ store WorkbenchStore {
                 }
                 var r ItemResult = ItemResult { ok: false, err_code: "", err_detail: "", item: WorkItem { id: 0, kind: "", title: "", status: "", parent_id: 0, due_date: "", sort_order: 0, source_ref: "", notes: "", rev: 0, priority: "", board_id: "", updated_at: "", recurrence: "", next_occurrence_id: 0 } }
                 if .new_recurrence != "" {
-                    r = create_scheduled_item(.new_kind, .new_title, parent, .new_due, .new_recurrence)
+                    r = create_scheduled_item(.new_kind, .new_title, parent, .new_due, .new_recurrence).await
                 } else {
-                    r = create_item(.new_kind, .new_title, parent, .new_due)
+                    r = create_item(.new_kind, .new_title, parent, .new_due).await
                 }
                 if r.ok {
                     .new_title = ""
                     .new_recurrence = ""
                     .creator_open = false
                     .action_err = ""
-                    var rr ItemsResult = list_items()
+                    var rr ItemsResult = list_items().await
                     if rr.ok {
                     .items = rr.items
                     .today = rr.today
@@ -658,7 +602,7 @@ store WorkbenchStore {
                     .today = ""
                     .load_err = rr.err_code
                     }
-                    var llr LinksResult = list_links()
+                    var llr LinksResult = list_links().await
                     if llr.ok {
                     .links = llr.links
                     }
@@ -819,10 +763,10 @@ store WorkbenchStore {
                 }
                 var next_d str = add_days_ymd_f(base, 1)
                 if next_d != "" {
-                    var sr ItemResult = update_item_schedule(.selected_id, next_d, .sel_recurrence, 0)
+                    var sr ItemResult = update_item_schedule(.selected_id, next_d, .sel_recurrence, 0).await
                     if sr.ok {
                         .action_err = ""
-                        var rr ItemsResult = list_items()
+                        var rr ItemsResult = list_items().await
                         if rr.ok {
                             .items = rr.items
                             .today = rr.today
@@ -905,17 +849,17 @@ store WorkbenchStore {
 
         .PickLinkCandidate(other) -> {
             if .selected_id > 0 {
-                var r LinkResult = create_link(.selected_id, other, .link_picker_kind)
+                var r LinkResult = create_link(.selected_id, other, .link_picker_kind).await
                 if r.ok {
                     .action_err = ""
                     .link_picker_open = false
-                    var rr ItemsResult = list_items()
+                    var rr ItemsResult = list_items().await
                     if rr.ok {
                         .items = rr.items
                         .today = rr.today
                         .load_err = ""
                     }
-                    var llr LinksResult = list_links()
+                    var llr LinksResult = list_links().await
                     if llr.ok {
                         .links = llr.links
                     }
@@ -937,7 +881,7 @@ store WorkbenchStore {
         }
 
         .SaveInitialView(v) -> {
-            var pr PreferencesResult = set_preferences(v)
+            var pr PreferencesResult = set_preferences(v).await
             if pr.ok == false {
                 .action_err = pr.err_code
             }
@@ -949,10 +893,10 @@ store WorkbenchStore {
                     .action_err = "blank_input"
                 } else {
                     var rev int = 0
-                    var r ItemResult = update_item(.selected_id, .edit_title, .edit_status, .edit_due, .edit_parent, rev)
+                    var r ItemResult = update_item(.selected_id, .edit_title, .edit_status, .edit_due, .edit_parent, rev).await
                     if r.ok {
-                        var dr ItemResult = update_item_details(.selected_id, .edit_notes, .edit_priority, 0)
-                        var sr ItemResult = update_item_schedule(.selected_id, .edit_due, .edit_recurrence, 0)
+                        var dr ItemResult = update_item_details(.selected_id, .edit_notes, .edit_priority, 0).await
+                        var sr ItemResult = update_item_schedule(.selected_id, .edit_due, .edit_recurrence, 0).await
                         if dr.ok && sr.ok {
                             .edit_open = false
                             .action_err = ""
@@ -961,7 +905,7 @@ store WorkbenchStore {
                         } else {
                             .action_err = sr.err_code
                         }
-                        var rr ItemsResult = list_items()
+                        var rr ItemsResult = list_items().await
                         if rr.ok {
                         .items = rr.items
                         .today = rr.today
@@ -971,7 +915,7 @@ store WorkbenchStore {
                         .today = ""
                         .load_err = rr.err_code
                         }
-                        var llr LinksResult = list_links()
+                        var llr LinksResult = list_links().await
                         if llr.ok {
                         .links = llr.links
                         }
@@ -1034,13 +978,13 @@ store WorkbenchStore {
 
         .DeleteSelected -> {
             if .selected_id > 0 {
-                var r MutationResult = delete_item(.selected_id)
+                var r MutationResult = delete_item(.selected_id).await
                 if r.ok {
                     .confirm_delete = false
                     .edit_open = false
                     .selected_id = 0
                     .action_err = ""
-                    var rr ItemsResult = list_items()
+                    var rr ItemsResult = list_items().await
                     if rr.ok {
                     .items = rr.items
                     .today = rr.today
@@ -1050,7 +994,7 @@ store WorkbenchStore {
                     .today = ""
                     .load_err = rr.err_code
                     }
-                    var llr LinksResult = list_links()
+                    var llr LinksResult = list_links().await
                     if llr.ok {
                     .links = llr.links
                     }
@@ -1095,10 +1039,10 @@ store WorkbenchStore {
                     }
                 }
             }
-            var r ItemResult = move_item(id, status, target)
+            var r ItemResult = move_item(id, status, target).await
             if r.ok {
                 .action_err = ""
-                var rr ItemsResult = list_items()
+                var rr ItemsResult = list_items().await
                 if rr.ok {
                 .items = rr.items
                 .today = rr.today
@@ -1108,7 +1052,7 @@ store WorkbenchStore {
                 .today = ""
                 .load_err = rr.err_code
                 }
-                var llr LinksResult = list_links()
+                var llr LinksResult = list_links().await
                 if llr.ok {
                 .links = llr.links
                 }
@@ -1166,10 +1110,10 @@ store WorkbenchStore {
                 if target < 0 {
                     target = 0
                 }
-                var r ItemResult = move_item(id, status, target)
+                var r ItemResult = move_item(id, status, target).await
                 if r.ok {
                     .action_err = ""
-                    var rr ItemsResult = list_items()
+                    var rr ItemsResult = list_items().await
                     if rr.ok {
                     .items = rr.items
                     .today = rr.today
@@ -1179,7 +1123,7 @@ store WorkbenchStore {
                     .today = ""
                     .load_err = rr.err_code
                     }
-                    var llr LinksResult = list_links()
+                    var llr LinksResult = list_links().await
                     if llr.ok {
                     .links = llr.links
                     }
@@ -1226,10 +1170,10 @@ store WorkbenchStore {
 
         .AddDepends(other) -> {
             if .selected_id > 0 {
-                var r LinkResult = create_link(.selected_id, other, "depends")
+                var r LinkResult = create_link(.selected_id, other, "depends").await
                 if r.ok {
                     .action_err = ""
-                    var rr ItemsResult = list_items()
+                    var rr ItemsResult = list_items().await
                     if rr.ok {
                     .items = rr.items
                     .today = rr.today
@@ -1239,7 +1183,7 @@ store WorkbenchStore {
                     .today = ""
                     .load_err = rr.err_code
                     }
-                    var llr LinksResult = list_links()
+                    var llr LinksResult = list_links().await
                     if llr.ok {
                     .links = llr.links
                     }
@@ -1280,10 +1224,10 @@ store WorkbenchStore {
 
         .AddContributes(other) -> {
             if .selected_id > 0 {
-                var r LinkResult = create_link(.selected_id, other, "contributes")
+                var r LinkResult = create_link(.selected_id, other, "contributes").await
                 if r.ok {
                     .action_err = ""
-                    var rr ItemsResult = list_items()
+                    var rr ItemsResult = list_items().await
                     if rr.ok {
                     .items = rr.items
                     .today = rr.today
@@ -1293,7 +1237,7 @@ store WorkbenchStore {
                     .today = ""
                     .load_err = rr.err_code
                     }
-                    var llr LinksResult = list_links()
+                    var llr LinksResult = list_links().await
                     if llr.ok {
                     .links = llr.links
                     }
@@ -1333,10 +1277,10 @@ store WorkbenchStore {
         }
 
         .RemoveLink(lid) -> {
-            var r MutationResult = delete_link(lid)
+            var r MutationResult = delete_link(lid).await
             if r.ok {
                 .action_err = ""
-                var rr ItemsResult = list_items()
+                var rr ItemsResult = list_items().await
                 if rr.ok {
                 .items = rr.items
                 .today = rr.today
@@ -1346,7 +1290,7 @@ store WorkbenchStore {
                 .today = ""
                 .load_err = rr.err_code
                 }
-                var llr LinksResult = list_links()
+                var llr LinksResult = list_links().await
                 if llr.ok {
                 .links = llr.links
                 }
@@ -1614,7 +1558,7 @@ store WorkbenchStore {
             .view_mode = "board"
             .view_label = "看板"
             if bkind == "manual_native" {
-                var rr ItemsResult = list_items()
+                var rr ItemsResult = list_items().await
                 if rr.ok {
                     .items = rr.items
                     .today = rr.today
@@ -1624,7 +1568,7 @@ store WorkbenchStore {
                     .today = ""
                     .load_err = rr.err_code
                 }
-                var br BoardsResult = list_boards()
+                var br BoardsResult = list_boards().await
                 if br.ok {
                     .boards = br.boards
                 }
@@ -1644,7 +1588,7 @@ store WorkbenchStore {
                 }
                 .n_next = .n_todo + .n_doing
             } else if bkind == "lang_plans" {
-                var gr GitBoardResult = get_git_board(bid)
+                var gr GitBoardResult = get_git_board(bid).await
                 .git_state = gr.state
                 .git_source_root = gr.source_root
                 .git_source_error = gr.source_error
@@ -1689,16 +1633,15 @@ store WorkbenchStore {
                 .sel_git_source_text = ""
                 .sel_git_source_abs = ""
                 if .git_cards.len() > 0 {
-                    var c0 GitCard = .git_cards[0]
                     .sel_git_empty = false
-                    .sel_git_id = c0.stable_id
-                    .sel_git_title = c0.title
-                    .sel_git_status = c0.column
-                    .sel_git_badge = c0.badge
-                    .sel_git_outcome = archive_outcome_label(c0.archive_outcome)
-                    .sel_git_progress = c0.progress
-                    .sel_git_path = c0.rel_path
-                    .sel_git_deps = git_dep_label(.git_nodes, .git_links, c0.stable_id)
+                    .sel_git_id = .git_cards[0].stable_id
+                    .sel_git_title = .git_cards[0].title
+                    .sel_git_status = .git_cards[0].column
+                    .sel_git_badge = .git_cards[0].badge
+                    .sel_git_outcome = archive_outcome_label(.git_cards[0].archive_outcome)
+                    .sel_git_progress = .git_cards[0].progress
+                    .sel_git_path = .git_cards[0].rel_path
+                    .sel_git_deps = git_dep_label(.git_nodes, .git_links, .git_cards[0].stable_id)
                 }
                 .git_tree_rows = build_git_tree(.git_nodes, .git_open_ids, .sel_git_id)
             }
@@ -1710,11 +1653,11 @@ store WorkbenchStore {
 
         .ManualAddCard -> {
             if .active_board_kind == "manual_native" && .manual_new_title != "" {
-                var r ItemResult = create_board_card(.active_board_id, .manual_new_title, "todo", "", "P2")
+                var r ItemResult = create_board_card(.active_board_id, .manual_new_title, "todo", "", "P2").await
                 if r.ok {
                     .manual_new_title = ""
                     .action_err = ""
-                    var rr ItemsResult = list_items()
+                    var rr ItemsResult = list_items().await
                     if rr.ok {
                         .items = rr.items
                         .today = rr.today
@@ -1753,11 +1696,11 @@ store WorkbenchStore {
                 if .edit_title == "" {
                     .action_err = "blank_input"
                 } else {
-                    var r ItemResult = update_board_card(.active_board_id, f"${.selected_id}", .edit_title, .edit_notes, .edit_priority, 0)
+                    var r ItemResult = update_board_card(.active_board_id, f"${.selected_id}", .edit_title, .edit_notes, .edit_priority, 0).await
                     if r.ok {
                         .edit_open = false
                         .action_err = ""
-                        var rr ItemsResult = list_items()
+                        var rr ItemsResult = list_items().await
                         if rr.ok {
                             .items = rr.items
                             .today = rr.today
@@ -1792,7 +1735,7 @@ store WorkbenchStore {
         }
 
         .ConfirmDeleteCard(cid) -> {
-            var r MutationResult = delete_item(cid)
+            var r MutationResult = delete_item(cid).await
             if r.ok {
                 .confirm_delete_id = 0
                 if .selected_id == cid {
@@ -1800,7 +1743,7 @@ store WorkbenchStore {
                     .sel_empty = true
                 }
                 .action_err = ""
-                var rr ItemsResult = list_items()
+                var rr ItemsResult = list_items().await
                 if rr.ok {
                     .items = rr.items
                     .today = rr.today
@@ -1883,7 +1826,7 @@ store WorkbenchStore {
 
         .OpenGitSource -> {
             if .active_board_kind == "lang_plans" && .sel_git_path != "" {
-                var sr SourceDocResult = get_git_source(.active_board_id, .sel_git_path)
+                var sr SourceDocResult = get_git_source(.active_board_id, .sel_git_path).await
                 if sr.ok {
                     .sel_git_source_abs = sr.abs_path
                     .sel_git_source_text = sr.content

@@ -48,13 +48,14 @@ fn default_repo_for_env(root_env str, board_id str) str {
 /// 读 boards.json 中全部 kind=="lang_plans" 定义。
 pub fn load_git_board_defs() str {
     var bpath str = kanban_migrate.resolve_boards_path("")
-    if bpath == "" || fs.exists(bpath) == false || fs.is_dir(bpath) {
+    if bpath == "" || repository.fs_exists(bpath) == false || fs.is_dir(bpath) {
         return "[]"
     }
     var raw str = fs.read_text(bpath)
     var parsed = json.parse(raw)
     var arr = json.get(parsed, "boards")
-    if json.encode(arr).starts_with("[") == false {
+    var arr_enc str = json.encode(json.get(parsed, "boards"))
+    if arr_enc.starts_with("[") == false {
         return "[]"
     }
     var out str = "["
@@ -723,7 +724,7 @@ pub fn read_git_source(board_id str, rel_path str) str {
     }
     var root str = json.as_string(json.get(rr, "root"))
     var abs_path str = root + "/" + rel_path
-    if fs.exists(abs_path) == false || fs.is_dir(abs_path) {
+    if repository.fs_exists(abs_path) == false || fs.is_dir(abs_path) {
         return "{\"ok\":false,\"err_code\":\"not_found\",\"err_detail\":\"source file not found: " + abs_path + "\",\"board_id\":" + json.encode(board_id) + ",\"rel_path\":" + json.encode(rel_path) + ",\"abs_path\":" + json.encode(abs_path) + ",\"content\":\"\",\"line_count\":0}"
     }
     var content str = fs.read_text(abs_path)

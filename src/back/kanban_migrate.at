@@ -219,7 +219,7 @@ pub fn import_manual_board(board_id str, board_title str, boards_path_ov str, ma
     var bid str = meta[0]
     var btitle str = meta[1]
     var mpath str = resolve_manual_path(manual_path_ov, bpath)
-    if mpath == "" || fs.exists(mpath) == false || fs.is_dir(mpath) {
+    if mpath == "" || repository.fs_exists(mpath) == false || fs.is_dir(mpath) {
         var msg str = "manual board source file not found: " + mpath
         return receipt_err("source_not_found", msg, "")
     }
@@ -227,7 +227,8 @@ pub fn import_manual_board(board_id str, board_title str, boards_path_ov str, ma
     var raw str = fs.read_text(mpath)
     var parsed = json.parse(raw)
     var arr = json.get(parsed, "cards")
-    if json.encode(arr).starts_with("[") == false {
+    var arr_enc str = json.encode(json.get(parsed, "cards"))
+    if arr_enc.starts_with("[") == false {
         return receipt_err("invalid_source", "manual source must be JSON object with cards array", "")
     }
     var n int = json.len(arr)
