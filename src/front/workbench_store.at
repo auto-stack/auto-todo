@@ -100,6 +100,9 @@ store WorkbenchStore {
         var sel_dep_label str = ""
         var sel_contrib_label str = ""
         var sel_source str = ""
+        var sel_note_ref bool = false
+        var sel_source_open bool = false
+        var sel_source_detail str = ""
         var sel_empty bool = true
 
         // 新建 / 编辑缓冲
@@ -172,6 +175,7 @@ store WorkbenchStore {
         AskDelete, CancelDelete, DeleteSelected,
         MoveItem(int, str), ShiftItem(int, int),
         AddDepends(int), AddContributes(int), RemoveLink(int),
+        OpenItemSource,
         DismissErr
     }
 
@@ -296,6 +300,9 @@ var rr ItemsResult = list_items()
                             .sel_child_label = f"${kids} 子项"
                         }
                         .sel_source = it.source_ref
+                        .sel_note_ref = it.source_ref.starts_with("note:")
+                        .sel_source_open = false
+                        .sel_source_detail = it.notes
                         if .sel_source == "" {
                             .sel_source = "原生工作项"
                         }
@@ -316,6 +323,9 @@ var rr ItemsResult = list_items()
                 .sel_dep_label = ""
                 .sel_contrib_label = ""
                 .sel_source = ""
+                .sel_note_ref = false
+                .sel_source_open = false
+                .sel_source_detail = ""
             }
         }
 
@@ -469,6 +479,9 @@ var rr ItemsResult = list_items()
                             .sel_child_label = f"${kids} 子项"
                         }
                         .sel_source = it.source_ref
+                        .sel_note_ref = it.source_ref.starts_with("note:")
+                        .sel_source_open = false
+                        .sel_source_detail = it.notes
                         if .sel_source == "" {
                             .sel_source = "原生工作项"
                         }
@@ -489,6 +502,9 @@ var rr ItemsResult = list_items()
                 .sel_dep_label = ""
                 .sel_contrib_label = ""
                 .sel_source = ""
+                .sel_note_ref = false
+                .sel_source_open = false
+                .sel_source_detail = ""
             }
         }
 
@@ -596,6 +612,9 @@ var rr ItemsResult = list_items()
                             .sel_child_label = f"${kids} 子项"
                         }
                         .sel_source = it.source_ref
+                        .sel_note_ref = it.source_ref.starts_with("note:")
+                        .sel_source_open = false
+                        .sel_source_detail = it.notes
                         if .sel_source == "" {
                             .sel_source = "原生工作项"
                         }
@@ -616,6 +635,9 @@ var rr ItemsResult = list_items()
                 .sel_dep_label = ""
                 .sel_contrib_label = ""
                 .sel_source = ""
+                .sel_note_ref = false
+                .sel_source_open = false
+                .sel_source_detail = ""
             }
                 } else {
                     // 失败保留输入，可重试
@@ -1075,6 +1097,9 @@ var rr ItemsResult = list_items()
                             .sel_child_label = f"${kids} 子项"
                         }
                         .sel_source = it.source_ref
+                        .sel_note_ref = it.source_ref.starts_with("note:")
+                        .sel_source_open = false
+                        .sel_source_detail = it.notes
                         if .sel_source == "" {
                             .sel_source = "原生工作项"
                         }
@@ -1095,6 +1120,9 @@ var rr ItemsResult = list_items()
                 .sel_dep_label = ""
                 .sel_contrib_label = ""
                 .sel_source = ""
+                .sel_note_ref = false
+                .sel_source_open = false
+                .sel_source_detail = ""
             }
         }
 
@@ -1173,6 +1201,9 @@ var rr ItemsResult = list_items()
                             .sel_child_label = f"${kids} 子项"
                         }
                         .sel_source = it.source_ref
+                        .sel_note_ref = it.source_ref.starts_with("note:")
+                        .sel_source_open = false
+                        .sel_source_detail = it.notes
                         if .sel_source == "" {
                             .sel_source = "原生工作项"
                         }
@@ -1193,7 +1224,18 @@ var rr ItemsResult = list_items()
                 .sel_dep_label = ""
                 .sel_contrib_label = ""
                 .sel_source = ""
+                .sel_note_ref = false
+                .sel_source_open = false
+                .sel_source_detail = ""
             }
+            }
+        }
+
+        .OpenItemSource -> {
+            if .sel_source_open {
+                .sel_source_open = false
+            } else {
+                .sel_source_open = true
             }
         }
 

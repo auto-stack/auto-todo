@@ -9,9 +9,11 @@ use api: Todo, LoadResult, MutationResult, WorkItem, ItemsResult, ItemResult
 use api: ItemLink, LinksResult, LinkResult
 use api: BoardSummary, BoardsResult, ImportReceipt, ImportReceiptResult, ReceiptsResult
 use api: GitCard, GitNode, GitLink, GitDiag, GitBoardResult, SourceDocResult
+use api: HealthStatus, FpReceiptInfo, FpWorkItemsResult
 use repository
 use kanban_migrate
 use git_plans
+use work_items_fp
 use probe
 
 fn todo_of(js str) Todo {
@@ -512,4 +514,90 @@ pub fn get_git_source(board_id str, rel_path str) SourceDocResult {
         line_count: json.as_int(json.get(it, "line_count")),
     }
     return r
+}
+
+fn fp_result_of(js str) FpWorkItemsResult {
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var rep_txt str = json.encode(json.get(it, "replayed"))
+    var item_js str = json.encode(json.get(it, "item"))
+    var items []WorkItem = []
+    var arr = json.get(it, "items")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var el = json.get_at(arr, i)
+        var eljs str = json.encode(el)
+        items.push(item_of(eljs))
+    }
+    var cands []WorkItem = []
+    var carr = json.get(it, "candidates")
+    var cn int = json.len(carr)
+    for j in 0..cn {
+        var cel = json.get_at(carr, j)
+        var celjs str = json.encode(cel)
+        cands.push(item_of(celjs))
+    }
+    var rc_v = json.get(it, "receipt")
+    var rc FpReceiptInfo = FpReceiptInfo {
+        status: json.as_string(json.get(rc_v, "status")),
+        operation_id: json.as_string(json.get(rc_v, "operation_id")),
+        principal: json.as_string(json.get(rc_v, "principal")),
+        op_kind: json.as_string(json.get(rc_v, "op_kind")),
+        item_id: json.as_int(json.get(rc_v, "item_id")),
+        rev: json.as_int(json.get(rc_v, "rev")),
+        scope: json.as_string(json.get(rc_v, "scope")),
+    }
+    var res FpWorkItemsResult = FpWorkItemsResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        replayed: rep_txt == "true",
+        current_rev: json.as_int(json.get(it, "current_rev")),
+        item: item_of(item_js),
+        items: items,
+        candidates: cands,
+        receipt: rc,
+    }
+    return res
+}
+
+pub fn fp_health() HealthStatus {
+    var js str = work_items_fp.fp_health()
+    var it = json.parse(js)
+    var h HealthStatus = HealthStatus {
+        status: json.as_string(json.get(it, "status")),
+        interface: json.as_string(json.get(it, "interface")),
+        data_root: json.as_string(json.get(it, "data_root")),
+    }
+    return h
+}
+
+pub fn fp_query(cred str, interface_version str, scope str) FpWorkItemsResult {
+    var js str = work_items_fp.fp_query(cred, interface_version, scope)
+    return fp_result_of(js)
+}
+
+pub fn fp_create(cred str, interface_version str, attempt_id str, operation_id str, scope str, title str, ref_title str, ref_locator str) FpWorkItemsResult {
+    var js str = work_items_fp.fp_create(cred, interface_version, attempt_id, operation_id, scope, title, ref_title, ref_locator)
+    return fp_result_of(js)
+}
+
+pub fn fp_link(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, ref_title str, ref_locator str) FpWorkItemsResult {
+    var js str = work_items_fp.fp_link(cred, interface_version, attempt_id, operation_id, scope, item_id, ref_title, ref_locator)
+    return fp_result_of(js)
+}
+
+pub fn fp_set_done(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, done bool, expected_rev int) FpWorkItemsResult {
+    var js str = work_items_fp.fp_set_done(cred, interface_version, attempt_id, operation_id, scope, item_id, done, expected_rev)
+    return fp_result_of(js)
+}
+
+pub fn fp_get(cred str, interface_version str, scope str, item_id int) FpWorkItemsResult {
+    var js str = work_items_fp.fp_get(cred, interface_version, scope, item_id)
+    return fp_result_of(js)
+}
+
+pub fn fp_receipt(cred str, interface_version str, operation_id str) FpWorkItemsResult {
+    var js str = work_items_fp.fp_receipt(cred, interface_version, operation_id)
+    return fp_result_of(js)
 }

@@ -1,0 +1,4 @@
+name: "fpack"
+version: "0.1.0"
+namespace: "workitems"
+description: "TODO-006 Work Items FeaturePack embeddable components (FpWorkItemsPanel, FpWorkItemRow)"

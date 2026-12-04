@@ -65,6 +65,37 @@ pub type ItemsResult = {
     next_id: int
 }
 
+/// FeaturePack 健康探针响应（work-items.fpack/1）
+pub type HealthStatus = {
+    status: str
+    interface: str
+    data_root: str
+}
+
+/// FeaturePack 操作回执
+pub type FpReceiptInfo = {
+    status: str
+    operation_id: str
+    principal: str
+    op_kind: str
+    item_id: int
+    rev: int
+    scope: str
+}
+
+/// FeaturePack 工作项统一响应信封
+pub type FpWorkItemsResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    replayed: bool
+    current_rev: int
+    item: WorkItem
+    items: []WorkItem
+    candidates: []WorkItem
+    receipt: FpReceiptInfo
+}
+
 /// 单项变更结果。
 pub type ItemResult = {
     ok: bool
@@ -390,6 +421,64 @@ pub fn get_git_board(board_id str) GitBoardResult {
 #[api(method = "POST", path = "/api/git-boards/source")]
 pub fn get_git_source(board_id str, rel_path str) SourceDocResult {
     return db.get_git_source(board_id, rel_path)
+}
+
+// ═══════════════════════════════════════════════════════════
+// TODO-006：Work Items FeaturePack v1 受管服务契约
+// ═══════════════════════════════════════════════════════════
+
+/// Health probe for desktop daemon ensure & FeaturePack consumers
+/// GET /api/health
+#[api(method = "GET", path = "/api/health")]
+pub fn get_health() HealthStatus {
+    return db.fp_health()
+}
+
+#[api(method = "POST", path = "/api/fp/v1/health")]
+pub fn fp_v1_health() HealthStatus {
+    return db.fp_health()
+}
+
+/// Query work items bound to an authorized scope + linkable candidates
+/// POST /api/fp/v1/query
+#[api(method = "POST", path = "/api/fp/v1/query")]
+pub fn fp_v1_query(cred str, interface_version str, scope str) FpWorkItemsResult {
+    return db.fp_query(cred, interface_version, scope)
+}
+
+/// Create a native work item bound to an authorized scope (idempotent by operation_id)
+/// POST /api/fp/v1/create
+#[api(method = "POST", path = "/api/fp/v1/create")]
+pub fn fp_v1_create(cred str, interface_version str, attempt_id str, operation_id str, scope str, title str, ref_title str, ref_locator str) FpWorkItemsResult {
+    return db.fp_create(cred, interface_version, attempt_id, operation_id, scope, title, ref_title, ref_locator)
+}
+
+/// Link an existing native work item to an authorized scope (rejects git: items)
+/// POST /api/fp/v1/link
+#[api(method = "POST", path = "/api/fp/v1/link")]
+pub fn fp_v1_link(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, ref_title str, ref_locator str) FpWorkItemsResult {
+    return db.fp_link(cred, interface_version, attempt_id, operation_id, scope, item_id, ref_title, ref_locator)
+}
+
+/// Set completion status with expected_rev check and idempotency
+/// POST /api/fp/v1/set-done
+#[api(method = "POST", path = "/api/fp/v1/set-done")]
+pub fn fp_v1_set_done(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, done bool, expected_rev int) FpWorkItemsResult {
+    return db.fp_set_done(cred, interface_version, attempt_id, operation_id, scope, item_id, done, expected_rev)
+}
+
+/// Get a single work item within an authorized scope
+/// POST /api/fp/v1/get
+#[api(method = "POST", path = "/api/fp/v1/get")]
+pub fn fp_v1_get(cred str, interface_version str, scope str, item_id int) FpWorkItemsResult {
+    return db.fp_get(cred, interface_version, scope, item_id)
+}
+
+/// Query idempotency receipt by operation_id
+/// POST /api/fp/v1/receipt
+#[api(method = "POST", path = "/api/fp/v1/receipt")]
+pub fn fp_v1_receipt(cred str, interface_version str, operation_id str) FpWorkItemsResult {
+    return db.fp_receipt(cred, interface_version, operation_id)
 }
 
 // ═══════════════════════════════════════════════════════════

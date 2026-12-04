@@ -47,6 +47,7 @@ widget App {
         OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), CommitEdit,
         AskDelete, CancelDelete, DeleteSelected,
         MoveItem(int, str), ShiftItem(int, int),
+        OpenItemSource,
         DismissErr,
     }
 
@@ -1225,6 +1226,24 @@ widget App {
                                         text "来源" { style: "text-xs text-muted-foreground" }
                                         text .store.sel_source { style: "text-xs text-foreground" }
                                     }
+                                    if .store.sel_note_ref {
+                                        row {
+                                            style: "items-center justify-between gap-2"
+                                            button "打开来源" {
+                                                onclick: .OpenItemSource
+                                                style: ghost_btn
+                                            }
+                                        }
+                                        if .store.sel_source_open {
+                                            col {
+                                                style: "gap-1 px-2 py-1.5 rounded-md bg-muted/50 border border-border"
+                                                text f"上下文：${.store.sel_source}" { style: "text-xs text-foreground" }
+                                                if .store.sel_source_detail != "" {
+                                                    text f"源文档：${.store.sel_source_detail}" { style: "text-xs text-muted-foreground" }
+                                                }
+                                            }
+                                        }
+                                    }
                                     text "依赖" { style: "text-xs text-muted-foreground pt-1" }
                                     row {
                                         style: "items-center gap-1.5 px-2 py-1.5 border border-border rounded-md"
@@ -1435,6 +1454,10 @@ widget App {
 
         .ShiftItem(id, d) -> {
             store.ShiftItem(id, d)
+        }
+
+        .OpenItemSource -> {
+            store.OpenItemSource()
         }
 
         .DismissErr -> {

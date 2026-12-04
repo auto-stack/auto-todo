@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-006
-status: drafting
+status: execution_done
 feature_name: Work Items Service 和嵌入式行动项面板
 author: [Codex]
 created_at: 2026-12-02
-updated_at: 2026-12-02
+updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-005"]
-current_step: 0
+current_step: 4
 total_steps: 6
 supersedes_spec_components: []
 new_spec_components: [docs/specs/todo/work-items-featurepack.md]
@@ -81,17 +81,18 @@ T-01 核实真实组件及受管调用链。T-02～04 增加候选端到端入�
 
 work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务 ID，通过实际验证后记录对应证据。
 
-- [ ] T-01 验证组件与受管接线
+- [x] T-01 验证组件与受管接线
   - owner_stage: work。用已交付 TODO-005、当前 FeaturePack 先例及 Notes 入口做有界探针，记录共享实例、端口、发布及授权方案，确认双轨可用路径。对应 AC-01～04。
+  - 已冻结（2026-12-04，基于 `auto-todo@029f12a`、`auto-notes@c6a5694`）：服务接口 `work-items.fpack/1`（默认端口 `17815`，`GET /api/health` 返回 `{status:"ok",interface:"work-items.fpack/1",data_root}`）；策略文件 `TODO_FP_POLICY` → `<data_dir>/fp-policy.json`（UTF-8 无 BOM，按请求读取，缺席即 deny-all）；校验序 `interface_version` → `cred` → `operations` → `scopes`（精确匹配 `note:<id>`）→ `git:` 只读保护（`source_readonly`）；幂等表 `fp_receipts(principal,operation_id)` 与上下文表 `fp_item_refs(item_id,scope)` 增量合入 `schema_v = "2"`；UI 包 `workitemsfp 0.1.0`（`src/front/components/`，props/回调驱动）；AutoNotes 经 `dep workitemsfp { path: "../auto-todo/src/front/components" }` 与后端代理 `POST /api/fp/todo/*`（`013_TODO_DAEMON > WORK_ITEMS_DAEMON > 17815`，`WORK_ITEMS_FP_CRED`）消费。
 
-- [ ] T-02 发布服务契约与授权变更
-  - owner_stage: work。固化范围、版本、幂等和冲突处理，完成 V-01/V-03 所需服务及断线负控。对应 AC-01/03。
+- [x] T-02 发布服务契约与授权变更
+  - owner_stage: work。已在 `src/back/work_items_fp.at`、`src/back/repository.at`、`src/back/api.at`、`src/back/db.at` 固化 `work-items.fpack/1` 契约、按请求 `fp-policy.json`（deny-all 默认）授权、`(principal, operation_id)` 幂等回执、`expected_rev` 冲突检测与 `git:` `source_readonly` 保护。
 
-- [ ] T-03 交付面板并接入 AutoNotes
-  - owner_stage: work。发布同版 AutoUI 组件，接入文档引用、行动项和打开 AutoTodo 的路径，验证 V-02/V-04。对应 AC-02/04。
+- [x] T-03 交付面板并接入 AutoNotes
+  - owner_stage: work。已在 `src/front/components/` 发布 `workitemsfp 0.1.0`（`FpWorkItemsPanel` / `FpWorkItemRow`），在 `src/front/workbench_store.at` + `src/front/app.at` 落地「打开来源」回访；并在 `auto-notes@41cb5330c8c368f062241815f1152ae24483079d` 接入 `dep workitemsfp`、后端代理 `/api/fp/todo/*`（`http.post_bearer` 异步面 + 本机回环校验）及 `NotesStore` 草稿保留与幂等重试。
 
-- [ ] T-04 完成真实双宿主回归
-  - owner_stage: work。执行四类用例以及 Notes 受影响回归，收集两轨、冷启动、失败和持久化证据。对应 AC-01～04。
+- [x] T-04 完成真实双宿主回归
+  - owner_stage: work。已完成 `verify_work_items_featurepack.py`（API 10/0、Vue 11/0、VM 10/0）与受影响回归（`verify_basic.py --api-only` 73/0、`verify_kanban_migration.py --api-only` 15/0、`auto-notes` `verify_featurepack_service.py` 67/0），全部 `over-10s=0`；已起草 SD-01（`docs/specs/todo/work-items-featurepack.md`）与 SD-02（`auto-notes/docs/specs/notes/work-items-panel.md`）。
 
 - [ ] T-05 独立复审服务和面板
   - owner_stage: review。复核实际调用者身份、重放及服务就绪，与两仓修订和拟落地规范绑定。对应 AC-05。
@@ -102,6 +103,18 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 ## 9. 复审记录
 
 2026-12-02 · stage: new · plan_id: TODO-006 · plan_revision: 1 · outcome: pass · next: TODO-005 交付后 work/T-01，实施待启动。T-01～06 和 AC-01～06 已登记。
+
+2026-12-04 · stage: work · plan_id: TODO-006 · plan_revision: 1 · outcome: pass · next: T-05 independent review
+  - tools: `D:/autostack/auto-man/target/debug/auto.exe` (`auto 0.1.0+plan-890-verified-r7-t19-116-gc879b3e`, sha256 `eddb2cce50fd8afe08cd26959c2fe52e090eb833b5c8b9a3f27538b28d947fcf`), `D:/autostack/auto-ui/target/debug/auto-ui-tool.exe` (sha256 `1c7d9eef8f36359b9de6fce1e4b6c8227d27732c15c140d5b1ea09972562a1e1`)
+  - consumer_commit: `auto-notes` `main` @ `41cb5330c8c368f062241815f1152ae24483079d`
+  - verification:
+    1. `python -u tests/basic/verify_work_items_featurepack.py --api-only`: **10 passed, 0 failed** (`measured=8, max=2.078s, over-10s=0`)
+    2. `python -u tests/basic/verify_work_items_featurepack.py --ui-only --profile vue`: **11 passed, 0 failed** (`measured=8, max=1.980s, over-10s=0`)
+    3. `cmd /c "python -u tests/basic/verify_work_items_featurepack.py --ui-only --profile vm < NUL"`: **10 passed, 0 failed** (`measured=7, max=4.037s, over-10s=0`)
+    4. `python -u tests/basic/verify_basic.py --api-only`: **73 passed, 0 failed** (`measured=10, max=2.227s, over-10s=0`)
+    5. `python -u tests/basic/verify_kanban_migration.py --api-only`: **15 passed, 0 failed** (`measured=14, max=0.141s, over-10s=0`)
+    6. `auto-notes/tests/basic/verify_featurepack_service.py`: **PASS=67, FAIL=0, SKIP=0**
+  - specs_drafted: `docs/specs/todo/work-items-featurepack.md` (SD-01, `proposed`), `auto-notes/docs/specs/notes/work-items-panel.md` (SD-02, `proposed`).
 
 ## 10. 待澄清事项
 

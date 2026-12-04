@@ -1,0 +1,611 @@
+// work_items_fp.at — Work Items FeaturePack v1 受管服务契约（TODO-006 T-02）。
+//
+// 契约：
+//   * GET  /api/health          → {"status":"ok","interface":"work-items.fpack/1","data_root":...}
+//   * POST /api/fp/v1/query     → 按 scope 查询已关联工作项 + 候选可关联原生项
+//   * POST /api/fp/v1/create    → 幂等创建带上下文引用的原生工作项
+//   * POST /api/fp/v1/link      → 幂等关联已有原生工作项到 scope（拒 git: 只读项）
+//   * POST /api/fp/v1/set-done  → 幂等 + expected_rev 条件更新完成态（拒 git: 只读项）
+//   * POST /api/fp/v1/get       → 按 scope + item_id 读取工作项
+//   * POST /api/fp/v1/receipt   → 按 (principal, operation_id) 查询回执
+
+use auto.env
+use auto.json
+use auto.sqlite
+use repository
+
+fn fp_sql_str(s str) str {
+    var esc str = s.replace("'", "''")
+    return "'" + esc + "'"
+}
+
+fn fp_parse_int(s str) int {
+    var r int = 0
+    var neg bool = false
+    var i int = 0
+    var n int = s.len()
+    if n > 0 {
+        var c0 int = s.char_at(0)
+        if c0 == 45 {
+            neg = true
+            i = 1
+        }
+    }
+    for i < n {
+        var cp int = s.char_at(i)
+        if cp >= 48 && cp <= 57 {
+            r = r * 10 + cp - 48
+        }
+        i = i + 1
+    }
+    if neg {
+        r = 0 - r
+    }
+    return r
+}
+
+fn fp_is_blank(s str) bool {
+    var t str = s.trim()
+    return t == ""
+}
+
+fn fp_empty_item_json() str {
+    return "{\"id\":0,\"kind\":\"\",\"title\":\"\",\"status\":\"\",\"parent_id\":0,\"due_date\":\"\",\"sort_order\":0,\"source_ref\":\"\",\"notes\":\"\",\"rev\":0,\"priority\":\"\",\"board_id\":\"\",\"created_at\":\"\",\"updated_at\":\"\"}"
+}
+
+fn fp_err(code str, detail str) str {
+    return "{\"ok\":false,\"err_code\":" + json.encode(code) + ",\"err_detail\":" + json.encode(detail) + ",\"replayed\":false,\"current_rev\":0,\"item\":" + fp_empty_item_json() + ",\"items\":[],\"candidates\":[],\"receipt\":{\"status\":\"not_observed\"}}"
+}
+
+fn fp_policy_path() str {
+    var ov str = env.get("TODO_FP_POLICY")
+    if ov != "" {
+        return ov
+    }
+    var dd str = repository.data_dir()
+    return dd + "/fp-policy.json"
+}
+
+fn fp_str_in_array(arr_json str, target str) bool {
+    var arr = json.parse(arr_json)
+    var enc str = json.encode(arr)
+    if enc.starts_with("[") == false {
+        return false
+    }
+    var n int = json.len(arr)
+    var i int = 0
+    for i < n {
+        var el = json.get_at(arr, i)
+        var s str = json.as_string(el)
+        if s == target {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn fp_authorize(cred str, interface_version str, op str, scope str, need_scope bool) str {
+    if interface_version != "work-items.fpack/1" {
+        return "{\"ok\":false,\"err_code\":\"unsupported_version\",\"err_detail\":\"expected work-items.fpack/1\"}"
+    }
+    if fp_is_blank(cred) {
+        return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"missing credential\"}"
+    }
+    var pp str = fp_policy_path()
+    if fs.exists(pp) == false || fs.is_dir(pp) {
+        return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"policy file absent\"}"
+    }
+    var raw str = fs.read_text(pp)
+    if fp_is_blank(raw) {
+        return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"empty policy\"}"
+    }
+    var doc = json.parse(raw)
+    var entries = json.get(doc, "entries")
+    var e_enc str = json.encode(entries)
+    if e_enc.starts_with("[") == false {
+        return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"invalid policy entries\"}"
+    }
+    var n int = json.len(entries)
+    var i int = 0
+    for i < n {
+        var ent = json.get_at(entries, i)
+        var ec str = json.as_string(json.get(ent, "cred"))
+        if ec == cred {
+            var principal str = json.as_string(json.get(ent, "principal"))
+            if fp_is_blank(principal) {
+                return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"missing principal\"}"
+            }
+            var ops_js str = json.encode(json.get(ent, "operations"))
+            if fp_str_in_array(ops_js, op) == false {
+                return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"operation not permitted: " + op + "\"}"
+            }
+            var scopes_js str = json.encode(json.get(ent, "scopes"))
+            if need_scope {
+                if fp_is_blank(scope) {
+                    return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"empty scope\"}"
+                }
+                if fp_str_in_array(scopes_js, scope) == false {
+                    return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"scope not permitted: " + scope + "\"}"
+                }
+            }
+            return "{\"ok\":true,\"principal\":" + json.encode(principal) + ",\"scopes\":" + scopes_js + "}"
+        }
+        i = i + 1
+    }
+    return "{\"ok\":false,\"err_code\":\"permission_denied\",\"err_detail\":\"unknown credential\"}"
+}
+
+fn fp_read_item_json(db SqliteDb, id int) str {
+    var id_s str = json.encode(id)
+    var rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, created_at, updated_at FROM work_items WHERE id=" + id_s)
+    if rows.len() == 0 {
+        return ""
+    }
+    var r = rows[0]
+    var r_id int = fp_parse_int(r[0])
+    var r_kind str = r[1]
+    var r_title str = r[2]
+    var r_status str = r[3]
+    var r_parent int = fp_parse_int(r[4])
+    var r_due str = r[5]
+    var r_order int = fp_parse_int(r[6])
+    var r_src str = r[7]
+    var r_notes str = r[8]
+    var r_rev int = fp_parse_int(r[9])
+    var r_pri str = r[10]
+    var r_bid str = r[11]
+    var r_created str = r[12]
+    var r_updated str = r[13]
+    return "{\"id\":" + json.encode(r_id) + ",\"kind\":" + json.encode(r_kind) + ",\"title\":" + json.encode(r_title) + ",\"status\":" + json.encode(r_status) + ",\"parent_id\":" + json.encode(r_parent) + ",\"due_date\":" + json.encode(r_due) + ",\"sort_order\":" + json.encode(r_order) + ",\"source_ref\":" + json.encode(r_src) + ",\"notes\":" + json.encode(r_notes) + ",\"rev\":" + json.encode(r_rev) + ",\"priority\":" + json.encode(r_pri) + ",\"board_id\":" + json.encode(r_bid) + ",\"created_at\":" + json.encode(r_created) + ",\"updated_at\":" + json.encode(r_updated) + "}"
+}
+
+fn fp_next_id_on(db SqliteDb) int {
+    var rows List<List<str>> = db.query("SELECT v FROM meta WHERE k='next_id'")
+    var nxt int = 1
+    if rows.len() > 0 {
+        var r0 = rows[0]
+        nxt = fp_parse_int(r0[0])
+    }
+    var mx_rows List<List<str>> = db.query("SELECT COALESCE(MAX(id), 0) FROM work_items")
+    var mx int = 0
+    if mx_rows.len() > 0 {
+        var mr0 = mx_rows[0]
+        mx = fp_parse_int(mr0[0])
+    }
+    var mx1 int = mx + 1
+    if mx1 > nxt {
+        nxt = mx1
+    }
+    return nxt
+}
+
+fn fp_bump_next_id_on(db SqliteDb, used int) int {
+    var next1 int = used + 1
+    var n1_s str = json.encode(next1)
+    return db.exec("INSERT INTO meta(k, v) VALUES('next_id', " + fp_sql_str(n1_s) + ") ON CONFLICT(k) DO UPDATE SET v=excluded.v")
+}
+
+fn fp_tail_order(db SqliteDb, status str) int {
+    var rows List<List<str>> = db.query("SELECT COALESCE(MAX(sort_order), -1) FROM work_items WHERE status=" + fp_sql_str(status) + " AND board_id=''")
+    if rows.len() > 0 {
+        var r0 = rows[0]
+        return fp_parse_int(r0[0]) + 1
+    }
+    return 0
+}
+
+fn fp_lookup_receipt(db SqliteDb, principal str, op_id str, payload_hash str) str {
+    var rows List<List<str>> = db.query("SELECT payload_hash, response_json FROM fp_receipts WHERE principal=" + fp_sql_str(principal) + " AND operation_id=" + fp_sql_str(op_id))
+    if rows.len() == 0 {
+        return ""
+    }
+    var r = rows[0]
+    var old_hash str = r[0]
+    var resp_js str = r[1]
+    if old_hash != payload_hash {
+        return "CONFLICT"
+    }
+    return resp_js
+}
+
+fn fp_mark_replayed(resp_js str) str {
+    var doc = json.parse(resp_js)
+    var it_js str = json.encode(json.get(doc, "item"))
+    var rc_js str = json.encode(json.get(doc, "receipt"))
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":true,\"current_rev\":0,\"item\":" + it_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
+}
+
+/// GET /api/health
+pub fn fp_health() str {
+    var dd str = repository.data_dir()
+    return "{\"status\":\"ok\",\"interface\":\"work-items.fpack/1\",\"data_root\":" + json.encode(dd) + "}"
+}
+
+/// POST /api/fp/v1/query
+pub fn fp_query(cred str, interface_version str, scope str) str {
+    var auth_js str = fp_authorize(cred, interface_version, "query", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var open_err str = repository.open_repository()
+    if open_err != "" {
+        return fp_err(open_err, "repository open failed")
+    }
+    var dbp str = repository.db_path()
+    var db = sqlite.open(dbp)
+    var q_rows List<List<str>> = db.query("SELECT w.id, w.kind, w.title, w.status, w.parent_id, w.due_date, w.sort_order, w.source_ref, w.notes, w.rev, w.priority, w.board_id, w.created_at, w.updated_at FROM work_items w LEFT JOIN fp_item_refs r ON r.item_id = w.id AND r.scope = " + fp_sql_str(scope) + " WHERE w.source_ref = " + fp_sql_str(scope) + " OR r.scope = " + fp_sql_str(scope) + " ORDER BY w.id DESC")
+    var out_items str = "["
+    var i int = 0
+    for i < q_rows.len() {
+        var r = q_rows[i]
+        var r_id int = fp_parse_int(r[0])
+        var r_kind str = r[1]
+        var r_title str = r[2]
+        var r_status str = r[3]
+        var r_parent int = fp_parse_int(r[4])
+        var r_due str = r[5]
+        var r_order int = fp_parse_int(r[6])
+        var r_src str = r[7]
+        var r_notes str = r[8]
+        var r_rev int = fp_parse_int(r[9])
+        var r_pri str = r[10]
+        var r_bid str = r[11]
+        var r_created str = r[12]
+        var r_updated str = r[13]
+        var obj str = "{\"id\":" + json.encode(r_id) + ",\"kind\":" + json.encode(r_kind) + ",\"title\":" + json.encode(r_title) + ",\"status\":" + json.encode(r_status) + ",\"parent_id\":" + json.encode(r_parent) + ",\"due_date\":" + json.encode(r_due) + ",\"sort_order\":" + json.encode(r_order) + ",\"source_ref\":" + json.encode(r_src) + ",\"notes\":" + json.encode(r_notes) + ",\"rev\":" + json.encode(r_rev) + ",\"priority\":" + json.encode(r_pri) + ",\"board_id\":" + json.encode(r_bid) + ",\"created_at\":" + json.encode(r_created) + ",\"updated_at\":" + json.encode(r_updated) + "}"
+        if i > 0 {
+            out_items = out_items + ","
+        }
+        out_items = out_items + obj
+        i = i + 1
+    }
+    out_items = out_items + "]"
+
+    var c_rows List<List<str>> = db.query("SELECT id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, created_at, updated_at FROM work_items WHERE (source_ref = '' OR source_ref = 'native') AND id NOT IN (SELECT item_id FROM fp_item_refs WHERE scope = " + fp_sql_str(scope) + ") ORDER BY id DESC LIMIT 30")
+    var out_cand str = "["
+    var j int = 0
+    for j < c_rows.len() {
+        var cr = c_rows[j]
+        var c_id int = fp_parse_int(cr[0])
+        var c_kind str = cr[1]
+        var c_title str = cr[2]
+        var c_status str = cr[3]
+        var c_parent int = fp_parse_int(cr[4])
+        var c_due str = cr[5]
+        var c_order int = fp_parse_int(cr[6])
+        var c_src str = cr[7]
+        var c_notes str = cr[8]
+        var c_rev int = fp_parse_int(cr[9])
+        var c_pri str = cr[10]
+        var c_bid str = cr[11]
+        var c_created str = cr[12]
+        var c_updated str = cr[13]
+        var cobj str = "{\"id\":" + json.encode(c_id) + ",\"kind\":" + json.encode(c_kind) + ",\"title\":" + json.encode(c_title) + ",\"status\":" + json.encode(c_status) + ",\"parent_id\":" + json.encode(c_parent) + ",\"due_date\":" + json.encode(c_due) + ",\"sort_order\":" + json.encode(c_order) + ",\"source_ref\":" + json.encode(c_src) + ",\"notes\":" + json.encode(c_notes) + ",\"rev\":" + json.encode(c_rev) + ",\"priority\":" + json.encode(c_pri) + ",\"board_id\":" + json.encode(c_bid) + ",\"created_at\":" + json.encode(c_created) + ",\"updated_at\":" + json.encode(c_updated) + "}"
+        if j > 0 {
+            out_cand = out_cand + ","
+        }
+        out_cand = out_cand + cobj
+        j = j + 1
+    }
+    out_cand = out_cand + "]"
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":0,\"item\":" + fp_empty_item_json() + ",\"items\":" + out_items + ",\"candidates\":" + out_cand + ",\"receipt\":{\"status\":\"ok\"}}"
+}
+
+/// POST /api/fp/v1/create
+pub fn fp_create(cred str, interface_version str, attempt_id str, operation_id str, scope str, title str, ref_title str, ref_locator str) str {
+    var auth_js str = fp_authorize(cred, interface_version, "create", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    if fp_is_blank(operation_id) || fp_is_blank(attempt_id) {
+        return fp_err("invalid_request", "operation_id and attempt_id required")
+    }
+    var clean_title str = title.trim()
+    if clean_title == "" {
+        return fp_err("invalid_title", "title cannot be empty")
+    }
+    var open_err str = repository.open_repository()
+    if open_err != "" {
+        return fp_err(open_err, "repository open failed")
+    }
+    var dbp str = repository.db_path()
+    var db = sqlite.open(dbp)
+    var phash str = "create|" + json.encode(scope) + "|" + json.encode(clean_title) + "|" + json.encode(ref_title) + "|" + json.encode(ref_locator)
+    var prev str = fp_lookup_receipt(db, principal, operation_id, phash)
+    if prev == "CONFLICT" {
+        return fp_err("operation_conflict", "operation_id reused with different payload")
+    }
+    if prev != "" {
+        return fp_mark_replayed(prev)
+    }
+
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return fp_err("second_writer", "database busy")
+    }
+    var prev2 str = fp_lookup_receipt(db, principal, operation_id, phash)
+    if prev2 == "CONFLICT" {
+        db.exec("ROLLBACK")
+        return fp_err("operation_conflict", "operation_id reused with different payload")
+    }
+    if prev2 != "" {
+        db.exec("COMMIT")
+        return fp_mark_replayed(prev2)
+    }
+
+    var nid int = fp_next_id_on(db)
+    var tail int = fp_tail_order(db, "todo")
+    var nid_s str = json.encode(nid)
+    var tail_s str = json.encode(tail)
+    var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, created_at, updated_at) VALUES(" + nid_s + ", 'action', " + fp_sql_str(clean_title) + ", 'todo', 0, '', " + tail_s + ", " + fp_sql_str(scope) + ", " + fp_sql_str(ref_title) + ", 1, '', '', datetime('now','localtime'), datetime('now','localtime'))")
+    if ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert work_item failed")
+    }
+    if fp_bump_next_id_on(db, nid) < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "bump next_id failed")
+    }
+    var r_ins int = db.exec("INSERT OR REPLACE INTO fp_item_refs(item_id, scope, ref_title, ref_locator, principal, created_at) VALUES(" + nid_s + ", " + fp_sql_str(scope) + ", " + fp_sql_str(ref_title) + ", " + fp_sql_str(ref_locator) + ", " + fp_sql_str(principal) + ", datetime('now','localtime'))")
+    if r_ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_item_refs failed")
+    }
+    var item_js str = fp_read_item_json(db, nid)
+    var rc_js str = "{\"status\":\"committed\",\"operation_id\":" + json.encode(operation_id) + ",\"principal\":" + json.encode(principal) + ",\"op_kind\":\"create\",\"item_id\":" + nid_s + ",\"rev\":1,\"scope\":" + json.encode(scope) + "}"
+    var resp_js str = "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":1,\"item\":" + item_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
+    var rc_ins int = db.exec("INSERT INTO fp_receipts(principal, operation_id, op_kind, payload_hash, item_id, rev, response_json, created_at) VALUES(" + fp_sql_str(principal) + ", " + fp_sql_str(operation_id) + ", 'create', " + fp_sql_str(phash) + ", " + nid_s + ", 1, " + fp_sql_str(resp_js) + ", datetime('now','localtime'))")
+    if rc_ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_receipts failed")
+    }
+    if db.exec("COMMIT") < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "commit failed")
+    }
+    repository.backup_after_commit(db)
+    return resp_js
+}
+
+/// POST /api/fp/v1/link
+pub fn fp_link(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, ref_title str, ref_locator str) str {
+    var auth_js str = fp_authorize(cred, interface_version, "link", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    var scopes_js str = json.encode(json.get(auth, "scopes"))
+    if fp_is_blank(operation_id) || fp_is_blank(attempt_id) {
+        return fp_err("invalid_request", "operation_id and attempt_id required")
+    }
+    if item_id <= 0 {
+        return fp_err("not_found", "invalid item_id")
+    }
+    var open_err str = repository.open_repository()
+    if open_err != "" {
+        return fp_err(open_err, "repository open failed")
+    }
+    var dbp str = repository.db_path()
+    var db = sqlite.open(dbp)
+    var item_s str = json.encode(item_id)
+    var phash str = "link|" + json.encode(scope) + "|" + item_s + "|" + json.encode(ref_title) + "|" + json.encode(ref_locator)
+    var prev str = fp_lookup_receipt(db, principal, operation_id, phash)
+    if prev == "CONFLICT" {
+        return fp_err("operation_conflict", "operation_id reused with different payload")
+    }
+    if prev != "" {
+        return fp_mark_replayed(prev)
+    }
+
+    var cur_js str = fp_read_item_json(db, item_id)
+    if cur_js == "" {
+        return fp_err("not_found", "item not found")
+    }
+    var cur_v = json.parse(cur_js)
+    var cur_src str = json.as_string(json.get(cur_v, "source_ref"))
+    if cur_src.starts_with("git:") {
+        return fp_err("source_readonly", "cannot link git read-only item")
+    }
+    if cur_src != "" && cur_src != "native" && fp_str_in_array(scopes_js, cur_src) == false {
+        return fp_err("permission_denied", "target item belongs to unauthorized scope")
+    }
+
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return fp_err("second_writer", "database busy")
+    }
+    var ins int = db.exec("INSERT OR REPLACE INTO fp_item_refs(item_id, scope, ref_title, ref_locator, principal, created_at) VALUES(" + item_s + ", " + fp_sql_str(scope) + ", " + fp_sql_str(ref_title) + ", " + fp_sql_str(ref_locator) + ", " + fp_sql_str(principal) + ", datetime('now','localtime'))")
+    if ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_item_refs failed")
+    }
+    var cur_rev int = json.as_int(json.get(cur_v, "rev"))
+    var rev_s str = json.encode(cur_rev)
+    var rc_js str = "{\"status\":\"committed\",\"operation_id\":" + json.encode(operation_id) + ",\"principal\":" + json.encode(principal) + ",\"op_kind\":\"link\",\"item_id\":" + item_s + ",\"rev\":" + rev_s + ",\"scope\":" + json.encode(scope) + "}"
+    var resp_js str = "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":" + rev_s + ",\"item\":" + cur_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
+    var rc_ins int = db.exec("INSERT INTO fp_receipts(principal, operation_id, op_kind, payload_hash, item_id, rev, response_json, created_at) VALUES(" + fp_sql_str(principal) + ", " + fp_sql_str(operation_id) + ", 'link', " + fp_sql_str(phash) + ", " + item_s + ", " + rev_s + ", " + fp_sql_str(resp_js) + ", datetime('now','localtime'))")
+    if rc_ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_receipts failed")
+    }
+    if db.exec("COMMIT") < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "commit failed")
+    }
+    repository.backup_after_commit(db)
+    return resp_js
+}
+
+/// POST /api/fp/v1/set-done
+pub fn fp_set_done(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, done bool, expected_rev int) str {
+    var auth_js str = fp_authorize(cred, interface_version, "set_done", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    if fp_is_blank(operation_id) || fp_is_blank(attempt_id) {
+        return fp_err("invalid_request", "operation_id and attempt_id required")
+    }
+    var open_err str = repository.open_repository()
+    if open_err != "" {
+        return fp_err(open_err, "repository open failed")
+    }
+    var dbp str = repository.db_path()
+    var db = sqlite.open(dbp)
+    var item_s str = json.encode(item_id)
+    var done_s str = "false"
+    if done {
+        done_s = "true"
+    }
+    var erev_s str = json.encode(expected_rev)
+    var phash str = "set_done|" + json.encode(scope) + "|" + item_s + "|" + done_s + "|" + erev_s
+    var prev str = fp_lookup_receipt(db, principal, operation_id, phash)
+    if prev == "CONFLICT" {
+        return fp_err("operation_conflict", "operation_id reused with different payload")
+    }
+    if prev != "" {
+        return fp_mark_replayed(prev)
+    }
+
+    var cur_js str = fp_read_item_json(db, item_id)
+    if cur_js == "" {
+        return fp_err("not_found", "item not found")
+    }
+    var cur_v = json.parse(cur_js)
+    var cur_src str = json.as_string(json.get(cur_v, "source_ref"))
+    if cur_src.starts_with("git:") {
+        return fp_err("source_readonly", "git item is read-only")
+    }
+    // Verify item is bound to the authorized scope
+    var ref_rows List<List<str>> = db.query("SELECT COUNT(*) FROM fp_item_refs WHERE item_id=" + item_s + " AND scope=" + fp_sql_str(scope))
+    var linked_cnt int = 0
+    if ref_rows.len() > 0 {
+        var rr0 = ref_rows[0]
+        linked_cnt = fp_parse_int(rr0[0])
+    }
+    if cur_src != scope && linked_cnt == 0 {
+        return fp_err("permission_denied", "item is not in scope " + scope)
+    }
+
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return fp_err("second_writer", "database busy")
+    }
+    var cur2_js str = fp_read_item_json(db, item_id)
+    var cur2_v = json.parse(cur2_js)
+    var cur_rev int = json.as_int(json.get(cur2_v, "rev"))
+    if expected_rev > 0 && expected_rev != cur_rev {
+        db.exec("ROLLBACK")
+        var cr_s str = json.encode(cur_rev)
+        return "{\"ok\":false,\"err_code\":\"stale_revision\",\"err_detail\":\"revision conflict\",\"replayed\":false,\"current_rev\":" + cr_s + ",\"item\":" + cur2_js + ",\"items\":[],\"candidates\":[],\"receipt\":{\"status\":\"not_observed\"}}"
+    }
+    var new_status str = "todo"
+    if done {
+        new_status = "done"
+    }
+    var new_rev int = cur_rev + 1
+    var nrev_s str = json.encode(new_rev)
+    var up int = db.exec("UPDATE work_items SET status=" + fp_sql_str(new_status) + ", rev=" + nrev_s + ", updated_at=datetime('now','localtime') WHERE id=" + item_s)
+    if up < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "update failed")
+    }
+    var after_js str = fp_read_item_json(db, item_id)
+    var rc_js str = "{\"status\":\"committed\",\"operation_id\":" + json.encode(operation_id) + ",\"principal\":" + json.encode(principal) + ",\"op_kind\":\"set_done\",\"item_id\":" + item_s + ",\"rev\":" + nrev_s + ",\"scope\":" + json.encode(scope) + "}"
+    var resp_js str = "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":" + nrev_s + ",\"item\":" + after_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
+    var rc_ins int = db.exec("INSERT INTO fp_receipts(principal, operation_id, op_kind, payload_hash, item_id, rev, response_json, created_at) VALUES(" + fp_sql_str(principal) + ", " + fp_sql_str(operation_id) + ", 'set_done', " + fp_sql_str(phash) + ", " + item_s + ", " + nrev_s + ", " + fp_sql_str(resp_js) + ", datetime('now','localtime'))")
+    if rc_ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_receipts failed")
+    }
+    if db.exec("COMMIT") < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "commit failed")
+    }
+    repository.backup_after_commit(db)
+    return resp_js
+}
+
+/// POST /api/fp/v1/get
+pub fn fp_get(cred str, interface_version str, scope str, item_id int) str {
+    var auth_js str = fp_authorize(cred, interface_version, "get", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var open_err str = repository.open_repository()
+    if open_err != "" {
+        return fp_err(open_err, "repository open failed")
+    }
+    var dbp str = repository.db_path()
+    var db = sqlite.open(dbp)
+    var item_js str = fp_read_item_json(db, item_id)
+    if item_js == "" {
+        return fp_err("not_found", "item not found")
+    }
+    var iv = json.parse(item_js)
+    var src str = json.as_string(json.get(iv, "source_ref"))
+    var item_s str = json.encode(item_id)
+    var ref_rows List<List<str>> = db.query("SELECT COUNT(*) FROM fp_item_refs WHERE item_id=" + item_s + " AND scope=" + fp_sql_str(scope))
+    var linked_cnt int = 0
+    if ref_rows.len() > 0 {
+        var rr0 = ref_rows[0]
+        linked_cnt = fp_parse_int(rr0[0])
+    }
+    if src != scope && linked_cnt == 0 {
+        return fp_err("permission_denied", "item not in scope " + scope)
+    }
+    var cur_rev int = json.as_int(json.get(iv, "rev"))
+    var rev_s str = json.encode(cur_rev)
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":" + rev_s + ",\"item\":" + item_js + ",\"items\":[],\"candidates\":[],\"receipt\":{\"status\":\"ok\"}}"
+}
+
+/// POST /api/fp/v1/receipt
+pub fn fp_receipt(cred str, interface_version str, operation_id str) str {
+    var auth_js str = fp_authorize(cred, interface_version, "receipt", "", false)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    if fp_is_blank(operation_id) {
+        return fp_err("invalid_request", "operation_id required")
+    }
+    var open_err str = repository.open_repository()
+    if open_err != "" {
+        return fp_err(open_err, "repository open failed")
+    }
+    var dbp str = repository.db_path()
+    var db = sqlite.open(dbp)
+    var rows List<List<str>> = db.query("SELECT response_json FROM fp_receipts WHERE principal=" + fp_sql_str(principal) + " AND operation_id=" + fp_sql_str(operation_id))
+    if rows.len() == 0 {
+        return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":0,\"item\":" + fp_empty_item_json() + ",\"items\":[],\"candidates\":[],\"receipt\":{\"status\":\"not_observed\",\"operation_id\":" + json.encode(operation_id) + "}}"
+    }
+    var r = rows[0]
+    var resp_js str = r[0]
+    var doc = json.parse(resp_js)
+    var it_js str = json.encode(json.get(doc, "item"))
+    var rc_js str = json.encode(json.get(doc, "receipt"))
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":true,\"current_rev\":0,\"item\":" + it_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
+}

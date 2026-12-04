@@ -1,0 +1,154 @@
+// fp_work_items_panel.at — 可嵌入行动项面板（TODO-006 T-03）。
+//
+// 纯 props/回调驱动：零 store、零网络依赖，宿主持有草稿与状态。
+// 全部文本字段直接用点路径投影（兼容 Vue 与 VM 双端）。
+
+type FpWorkItemRow {
+    id int
+    id_label str
+    title str
+    status str
+    status_label str
+    rev int
+    is_done bool
+}
+
+widget FpWorkItemsPanel (scope: str, note_title: str, draft_title: str, items: []FpWorkItemRow, candidates: []FpWorkItemRow, loading: bool, error_msg: str, open_hint: str, on_draft_edit: msg, on_create: msg, on_toggle_done: msg, on_link_existing: msg, on_open_todo: msg, on_retry: msg, on_close: msg) {
+    msg { DraftEdit(str), Create, ToggleDone(int), LinkExisting(int), OpenTodo, Retry, Close }
+
+    model {
+        var last_draft str = ""
+    }
+
+    view {
+        col {
+            style: "w-full items-stretch gap-2.5 p-3 rounded-lg border border-border bg-card"
+
+            row {
+                style: "w-full items-center justify-between gap-2"
+                row {
+                    style: "items-center gap-2 w-auto"
+                    icon (name: "list-checks", size: 14, style: "text-primary")
+                    text "行动项面板" { style: "text-xs font-semibold text-foreground" }
+                    text .scope { style: "text-xs text-muted-foreground" }
+                }
+                row {
+                    style: "items-center gap-1.5 w-auto"
+                    button {
+                        onclick: .OpenTodo
+                        style: "h-7 w-auto border border-border px-2 rounded-md bg-background text-xs text-foreground hover:bg-accent"
+                        text "打开 AutoTodo" { style: "text-xs" }
+                    }
+                    button {
+                        onclick: .Close
+                        style: "h-7 w-auto border-0 px-2 rounded-md bg-transparent text-xs text-muted-foreground hover:bg-accent"
+                        text "关闭" { style: "text-xs" }
+                    }
+                }
+            }
+
+            if .error_msg != "" {
+                row {
+                    style: "w-full items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-destructive/30 bg-destructive/10"
+                    text .error_msg { style: "text-xs text-destructive flex-1" }
+                    button {
+                        onclick: .Retry
+                        style: "h-6 w-auto border border-border px-2 rounded bg-background text-xs text-foreground"
+                        text "重试" { style: "text-xs" }
+                    }
+                }
+            }
+
+            if .open_hint != "" {
+                row {
+                    style: "w-full items-center gap-2 px-2.5 py-1.5 rounded-md bg-primary/10"
+                    text .open_hint { style: "text-xs text-primary" }
+                }
+            }
+
+            row {
+                style: "w-full items-center gap-2"
+                input {
+                    value: .draft_title
+                    oninput: .DraftEdit
+                    onenter: .Create
+                    placeholder: "添加关联到当前文档的行动项…"
+                    style: "flex-1 h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground outline-none"
+                }
+                button {
+                    onclick: .Create
+                    style: "h-8 w-auto border-0 px-3 rounded-md bg-primary text-primary-foreground text-xs font-medium"
+                    text "添加行动项" { style: "text-xs" }
+                }
+            }
+
+            if .loading {
+                text "正在加载行动项…" { style: "text-xs text-muted-foreground" }
+            }
+
+            if .items.len() == 0 {
+                text "当前文档暂无关联行动项" { style: "text-xs text-muted-foreground" }
+            } else {
+                col {
+                    style: "w-full items-stretch gap-1"
+                    for wi in .items {
+                        row {
+                            key: wi.id
+                            style: "w-full items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-border bg-background"
+                            row {
+                                style: "items-center gap-2 flex-1 min-w-0"
+                                text wi.id_label { style: "text-xs font-medium text-primary shrink-0" }
+                                text wi.title { style: "text-xs text-foreground truncate flex-1" }
+                                text wi.status_label { style: "text-xs text-muted-foreground shrink-0" }
+                            }
+                            button {
+                                onclick: .ToggleDone(wi.id)
+                                style: "h-6 w-auto border border-border px-2 rounded text-xs text-foreground hover:bg-accent shrink-0"
+                                if wi.is_done {
+                                    text "重开" { style: "text-xs" }
+                                } else {
+                                    text "完成" { style: "text-xs" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if .candidates.len() > 0 {
+                col {
+                    style: "w-full items-stretch gap-1 pt-1 border-t border-border"
+                    text "可关联的现有工作项" { style: "text-xs text-muted-foreground" }
+                    for cand in .candidates {
+                        row {
+                            key: cand.id
+                            style: "w-full items-center justify-between gap-2 px-2 py-1 rounded bg-muted/40"
+                            row {
+                                style: "items-center gap-2 flex-1 min-w-0"
+                                text cand.id_label { style: "text-xs text-muted-foreground shrink-0" }
+                                text cand.title { style: "text-xs text-foreground truncate flex-1" }
+                            }
+                            button {
+                                onclick: .LinkExisting(cand.id)
+                                style: "h-6 w-auto border border-border px-2 rounded text-xs text-foreground hover:bg-accent shrink-0"
+                                text "关联" { style: "text-xs" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    on {
+        .DraftEdit(v) -> {
+            .last_draft = v
+        }
+        .Create -> { }
+        .ToggleDone(id) -> { }
+        .LinkExisting(id) -> { }
+        .OpenTodo -> { }
+        .Retry -> { }
+        .Close -> { }
+    }
+}
