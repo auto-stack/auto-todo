@@ -104,6 +104,15 @@ pub type ItemResult = {
     item: WorkItem
 }
 
+/// 初始视图偏好（承接 desktop todo.initial_view 与用户偏好）
+pub type PreferencesResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    initial_view: str
+    source: str
+}
+
 /// 关系：depends（前后约束，拒环）| contributes（横向贡献，可多处引用）。
 pub type ItemLink = {
     id: int
@@ -319,6 +328,27 @@ pub fn create_item(kind str, title str, parent_id int, due_date str) ItemResult 
 #[api(method = "PUT", path = "/api/items/:id")]
 pub fn update_item(id int, title str, status str, due_date str, parent_id int, expected_rev int) ItemResult {
     return db.update_item(id, title, status, due_date, parent_id, expected_rev)
+}
+
+/// Update a work item's notes & priority (optimistic rev when expected_rev > 0)
+/// PUT /api/items/:id/details
+#[api(method = "PUT", path = "/api/items/:id/details")]
+pub fn update_item_details(id int, notes str, priority str, expected_rev int) ItemResult {
+    return db.update_item_details(id, notes, priority, expected_rev)
+}
+
+/// Read resolved initial view preference (env > preferences.json > desktop_storage > default)
+/// GET /api/preferences
+#[api(method = "GET", path = "/api/preferences")]
+pub fn get_preferences() PreferencesResult {
+    return db.get_preferences()
+}
+
+/// Persist preferred initial view (tree|board|list)
+/// PUT /api/preferences
+#[api(method = "PUT", path = "/api/preferences")]
+pub fn set_preferences(initial_view str) PreferencesResult {
+    return db.set_preferences(initial_view)
 }
 
 /// Move / reorder a work item on the board (target column + visible position)

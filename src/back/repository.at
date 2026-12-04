@@ -1651,3 +1651,140 @@ pub fn repo_native_boards() str {
     out = out + "]"
     return out
 }
+
+fn is_valid_priority(p str) bool {
+    return p == "" || p == "P0" || p == "P1" || p == "P2"
+}
+
+fn is_valid_view_mode(v str) bool {
+    return v == "tree" || v == "board" || v == "list"
+}
+
+/// 更新普通工作项的备注（notes）与优先级（priority）；expected_rev > 0 时做乐观并发校验。
+pub fn repo_item_update_details(id int, notes str, priority str, expected_rev int) str {
+    if is_valid_priority(priority) == false {
+        return item_err("invalid_priority", "priority must be '', P0, P1, or P2")
+    }
+    var oerr str = open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return item_err(oerr, lerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var begin int = db.exec("BEGIN IMMEDIATE")
+    if begin < 0 {
+        return item_err("second_writer", "another writer holds the storage lock")
+    }
+    if fault() == "write_fail" {
+        db.exec("ROLLBACK")
+        return item_err("fault_injected", "AUTO_TODO_FAULT=write_fail")
+    }
+    var cur str = read_item(db, id)
+    if cur == "" {
+        db.exec("ROLLBACK")
+        return item_err("not_found", "no work item with the given id")
+    }
+    var cur_js = json.parse(cur)
+    var cur_sref str = json.as_string(json.get(cur_js, "source_ref"))
+    if cur_sref.starts_with("git:") {
+        db.exec("ROLLBACK")
+        return item_err("source_readonly", "git plan items are read-only")
+    }
+    var cur_rev int = json.as_int(json.get(cur_js, "rev"))
+    if expected_rev > 0 {
+        if cur_rev != expected_rev {
+            db.exec("ROLLBACK")
+            return item_err("stale_revision", "work item changed since it was loaded")
+        }
+    }
+    var nrev int = cur_rev + 1
+    var upd int = db.exec("UPDATE work_items SET notes=" + sql_str(notes) + ", priority=" + sql_str(priority) + ", rev=" + json.encode(nrev) + ", updated_at=datetime('now','localtime') WHERE id=" + json.encode(id))
+    if upd < 0 {
+        db.exec("ROLLBACK")
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    if db.exec("COMMIT") < 0 {
+        var lerr str = sqlite.last_error()
+        return item_err("storage_unwritable", lerr)
+    }
+    backup_after_commit(db)
+    return item_ok(read_item(db, id))
+}
+
+fn pref_path() str {
+    return data_dir() + "/preferences.json"
+}
+
+fn desktop_storage_path() str {
+    var ov str = env.get("AUTO_OS_DESKTOP_STORAGE")
+    if ov != "" {
+        return ov
+    }
+    var base str = env.get("APPDATA")
+    if base == "" {
+        base = env.get("XDG_DATA_HOME")
+    }
+    if base == "" {
+        var hm str = env.get("HOME")
+        if hm != "" {
+            base = hm + "/.local/share"
+        }
+    }
+    if base == "" {
+        return ""
+    }
+    return base + "/auto-os/desktop-storage.json"
+}
+
+fn pref_envelope(ok bool, err_code str, err_detail str, initial_view str, source str) str {
+    var ok_s str = "false"
+    if ok {
+        ok_s = "true"
+    }
+    return "{\"ok\":" + ok_s + ",\"err_code\":" + json.encode(err_code) + ",\"err_detail\":" + json.encode(err_detail) + ",\"initial_view\":" + json.encode(initial_view) + ",\"source\":" + json.encode(source) + "}"
+}
+
+/// 解析初始视图偏好：AUTO_TODO_INITIAL_VIEW > <data_dir>/preferences.json > 桌面 todo.initial_view > "tree"。
+pub fn repo_preferences_get() str {
+    var env_view str = env.get("AUTO_TODO_INITIAL_VIEW")
+    if is_valid_view_mode(env_view) {
+        return pref_envelope(true, "", "", env_view, "env")
+    }
+    var pp str = pref_path()
+    if fs.exists(pp) && fs.is_dir(pp) == false {
+        var raw str = fs.read_text(pp)
+        if is_blank_text(raw) == false {
+            var doc = json.parse(raw)
+            var iv str = json.as_string(json.get(doc, "initial_view"))
+            if is_valid_view_mode(iv) {
+                return pref_envelope(true, "", "", iv, "preferences_file")
+            }
+        }
+    }
+    var dsp str = desktop_storage_path()
+    if dsp != "" && fs.exists(dsp) && fs.is_dir(dsp) == false {
+        var draw str = fs.read_text(dsp)
+        if is_blank_text(draw) == false {
+            var ddoc = json.parse(draw)
+            var div str = json.as_string(json.get(ddoc, "todo.initial_view"))
+            if is_valid_view_mode(div) {
+                return pref_envelope(true, "", "", div, "desktop_storage")
+            }
+        }
+    }
+    return pref_envelope(true, "", "", "tree", "default")
+}
+
+/// 持久化默认初始视图到 <data_dir>/preferences.json。
+pub fn repo_preferences_put(initial_view str) str {
+    if is_valid_view_mode(initial_view) == false {
+        return pref_envelope(false, "invalid_view", "initial_view must be tree|board|list", "", "")
+    }
+    var pp str = pref_path()
+    var payload str = "{\"initial_view\":" + json.encode(initial_view) + "}"
+    if fs.write_text(pp, payload) < 0 {
+        return pref_envelope(false, "storage_unwritable", "failed to write preferences.json", "", "")
+    }
+    return pref_envelope(true, "", "", initial_view, "preferences_file")
+}

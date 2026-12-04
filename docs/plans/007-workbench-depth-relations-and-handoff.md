@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-007
-status: drafting
+status: execution_done
 feature_name: 工作台深化、关系编辑与入口偏好
 author: [Codex]
 created_at: 2026-12-04
 updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-006"]
-current_step: 0
+current_step: 3
 total_steps: 4
 supersedes_spec_components: []
 new_spec_components: []
@@ -86,12 +86,12 @@ AutoLang `.at`、AutoUI（Vue + VM 双端）、SQLite 单写者（`BEGIN IMMEDIA
 
 执行前如宿主提供原生 TODO 工具，先登记以下任务 ID：
 
-- [ ] T-01 扩展工作项详情、重设上级防环与偏好端点
-  - owner_stage: work。修改 `src/back/{api.at,db.at,repository.at}`，新增 `PUT /api/items/:id/details` 与 `GET/PUT /api/preferences`，并在 `update_item` 增加祖先防环。对应 AC-01。
-- [ ] T-02 实现前端视图过滤、聚合阻塞与交互式详情编辑
-  - owner_stage: work。修改 `src/front/{types.at,workbench_view.at,workbench_store.at,app.at}`，修复 `today` 范围，落地搜索/筛选、聚合进度、阻塞徽章、详情编辑、关系增删与启动视图加载。对应 AC-02、AC-03。
-- [ ] T-03 编写并执行 `verify_workbench_v2.py` 双端与回归验证
-  - owner_stage: work。新增 `tests/basic/verify_workbench_v2.py`（API + Vue + VM，`over-10s=0`），并回归 `verify_basic.py`、`verify_kanban_migration.py`、`verify_work_items_featurepack.py`。对应 AC-01～03。
+- [x] T-01 扩展工作项详情、重设上级防环与偏好端点
+  - owner_stage: work。已在 `src/back/{repository.at,db.at,api.at}` 新增 `PUT /api/items/:id/details` 与 `GET/PUT /api/preferences`，复用 `update_item` 祖先防环校验。对应 AC-01。
+- [x] T-02 实现前端视图过滤、聚合阻塞与交互式详情编辑
+  - owner_stage: work。已在 `src/front/{types.at,workbench_view.at,workbench_store.at,app.at}` 修复 `today` 范围过滤，落地搜索/筛选、父项聚合进度、依赖阻塞徽章、详情编辑、关系增删与启动偏好切换。对应 AC-02、AC-03。
+- [x] T-03 编写并执行 `verify_workbench_v2.py` 双端与回归验证
+  - owner_stage: work。`verify_workbench_v2.py` 通过 API 6/6（`max=0.159s`）、Vue 6/6（`max=2.976s`）、VM 6/6（`max=1.917s`），`over-10s=0`；`verify_kanban_migration.py --api-only` 15/15、`verify_work_items_featurepack.py --api-only` 10/10 通过。对应 AC-01～03。
 - [ ] T-04 更新规范草案、独立复审与归档收口
   - owner_stage: review/merge。更新 `docs/specs/todo/work-items.md` 为 `proposed`，提交交付后完成独立复审并晋升归档。对应 AC-04、AC-05。
 

@@ -15,7 +15,7 @@
 // `TypeError: Cannot read properties of undefined (reading 'value')`。
 // 故这里统一用 all_items / all_links / open_ids / scope_key / today_str。
 
-use types: WorkItem, ItemLink, TreeRow, BoardRow, ListRow, GitNode, GitLink, GitTreeRow
+use types: WorkItem, ItemLink, TreeRow, BoardRow, ListRow, GitNode, GitLink, GitTreeRow, LinkDisplayRow
 
 /// 关系标签：把与 id 相关的边渲染成「→ 标题、← 标题」。
 pub fn link_label(all_items []WorkItem, all_links []ItemLink, id int, kind str) str {
@@ -187,7 +187,107 @@ pub fn child_count(all_items []WorkItem, id int) int {
     return n
 }
 
-/// 范围判定：all / inbox（无父行动项）/ today_str（到期于今日或更早未完成）。
+/// 已完成子项数量。
+pub fn child_done_count(all_items []WorkItem, id int) int {
+    var n int = 0
+    var i int = 0
+    while i < all_items.len() {
+        if all_items[i].parent_id == id && all_items[i].status == "done" {
+            n = n + 1
+        }
+        i = i + 1
+    }
+    return n
+}
+
+/// 父项完成度聚合标签（如 "2/4 已交付"）。
+pub fn rollup_label(all_items []WorkItem, id int) str {
+    var total int = child_count(all_items, id)
+    if total == 0 {
+        return ""
+    }
+    var done int = child_done_count(all_items, id)
+    return f"${done}/${total} 已交付"
+}
+
+/// 依赖阻塞判定：存在尚未完成的 outgoing depends 目标。
+pub fn is_item_blocked(all_items []WorkItem, all_links []ItemLink, id int) bool {
+    var i int = 0
+    while i < all_links.len() {
+        var l ItemLink = all_links[i]
+        if l.kind == "depends" && l.from_id == id {
+            var idx int = index_of(all_items, l.to_id)
+            if idx >= 0 && all_items[idx].status != "done" {
+                return true
+            }
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// 阻塞徽章文本（"" 或 "阻塞"）。
+pub fn blocked_badge(all_items []WorkItem, all_links []ItemLink, id int) str {
+    if is_item_blocked(all_items, all_links, id) {
+        return "阻塞"
+    }
+    return ""
+}
+
+fn lower_ascii_cp(cp int) int {
+    if cp >= 65 && cp <= 90 {
+        return cp + 32
+    }
+    return cp
+}
+
+/// 大小写不敏感子串匹配（Vue/VM 双端纯 char_at 归一化，零平台差异）。
+pub fn str_contains_ci(hay str, needle str) bool {
+    var nlen int = needle.len()
+    if nlen == 0 {
+        return true
+    }
+    var hlen int = hay.len()
+    if nlen > hlen {
+        return false
+    }
+    var uppers str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    var lowers str = "abcdefghijklmnopqrstuvwxyz"
+    var i int = 0
+    var limit int = hlen - nlen
+    while i <= limit {
+        var j int = 0
+        var ok bool = true
+        while j < nlen {
+            var hc = hay.char_at(i + j)
+            var nc = needle.char_at(j)
+            var k int = 0
+            while k < 26 {
+                var uc = uppers.char_at(k)
+                var lc = lowers.char_at(k)
+                if hc == uc {
+                    hc = lc
+                }
+                if nc == uc {
+                    nc = lc
+                }
+                k = k + 1
+            }
+            if hc != nc {
+                ok = false
+                j = nlen
+            }
+            j = j + 1
+        }
+        if ok {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+/// 范围判定：all / inbox（无父行动项）/ today（到期于今日或更早未完成）。
 pub fn in_scope(it WorkItem, scope_key str, today_str str) bool {
     if scope_key == "inbox" {
         if it.kind != "action" {
@@ -198,7 +298,7 @@ pub fn in_scope(it WorkItem, scope_key str, today_str str) bool {
         }
         return true
     }
-    if scope_key == "today_str" {
+    if scope_key == "today" {
         if it.status == "done" {
             return false
         }
@@ -208,6 +308,114 @@ pub fn in_scope(it WorkItem, scope_key str, today_str str) bool {
         return it.due_date <= today_str
     }
     return true
+}
+
+/// 搜索与筛选判定（all|open|done|blocked|overdue）。
+pub fn matches_query_and_filter(all_items []WorkItem, all_links []ItemLink, it WorkItem, query_str str, filter_key str, today_str str) bool {
+    if query_str != "" {
+        var m1 bool = str_contains_ci(it.title, query_str)
+        var m2 bool = str_contains_ci(it.notes, query_str)
+        var m3 bool = str_contains_ci(it.source_ref, query_str)
+        if m1 == false && m2 == false && m3 == false {
+            return false
+        }
+    }
+    if filter_key == "open" {
+        return it.status != "done"
+    }
+    if filter_key == "done" {
+        return it.status == "done"
+    }
+    if filter_key == "blocked" {
+        return is_item_blocked(all_items, all_links, it.id)
+    }
+    if filter_key == "overdue" {
+        if it.status == "done" || it.due_date == "" || today_str == "" {
+            return false
+        }
+        return it.due_date < today_str
+    }
+    return true
+}
+
+/// 详情面板交互关系行列表。
+pub fn link_rows_for(all_items []WorkItem, all_links []ItemLink, item_id int) []LinkDisplayRow {
+    var out []LinkDisplayRow = []
+    var i int = 0
+    while i < all_links.len() {
+        var l ItemLink = all_links[i]
+        var other int = 0
+        var arrow str = ""
+        if l.from_id == item_id {
+            other = l.to_id
+            arrow = "→ "
+        } else if l.to_id == item_id {
+            other = l.from_id
+            arrow = "← "
+        }
+        if other > 0 {
+            var t str = title_of(all_items, other)
+            var kl str = "贡献"
+            if l.kind == "depends" {
+                kl = "依赖"
+            }
+            var row LinkDisplayRow = LinkDisplayRow {
+                id: l.id,
+                kind: l.kind,
+                kind_label: kl,
+                arrow: arrow,
+                target_title: t,
+                label: f"${kl} ${arrow}${t}",
+            }
+            out.push(row)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+/// 可关联的原生候选工作项（排除自身与看板卡）。
+pub fn link_candidates_for(all_items []WorkItem, item_id int) []WorkItem {
+    var out []WorkItem = []
+    var i int = 0
+    while i < all_items.len() {
+        var it WorkItem = all_items[i]
+        if it.id != item_id && it.board_id == "" {
+            out.push(it)
+        }
+        i = i + 1
+    }
+    return out
+}
+
+fn is_descendant_or_self(all_items []WorkItem, node_id int, target_id int) bool {
+    if node_id == target_id {
+        return true
+    }
+    var cur int = node_id
+    var guard int = 0
+    while guard < 64 && cur > 0 {
+        if cur == target_id {
+            return true
+        }
+        cur = parent_of(all_items, cur)
+        guard = guard + 1
+    }
+    return false
+}
+
+/// 可选上级工作项（排除自身、后代与看板卡）。
+pub fn parent_candidates_for(all_items []WorkItem, item_id int) []WorkItem {
+    var out []WorkItem = []
+    var i int = 0
+    while i < all_items.len() {
+        var it WorkItem = all_items[i]
+        if it.board_id == "" && is_descendant_or_self(all_items, it.id, item_id) == false {
+            out.push(it)
+        }
+        i = i + 1
+    }
+    return out
 }
 
 /// 升序 id 表（选择排序；.at 无 sort 原语）。
@@ -250,7 +458,7 @@ pub fn ids_ascending(all_items []WorkItem) []int {
 }
 
 /// 树行派生：按 id 升序、父先于子；未展开的子树不产出。
-pub fn build_tree(all_items []WorkItem, open_ids []int, scope_key str, today_str str, selected_id_in int) []TreeRow {
+pub fn build_tree(all_items []WorkItem, all_links []ItemLink, open_ids []int, scope_key str, today_str str, selected_id_in int, query_str str, filter_key str) []TreeRow {
     var order []int = ids_ascending(all_items)
     var rows []TreeRow = []
     var emitted []int = []
@@ -292,7 +500,7 @@ pub fn build_tree(all_items []WorkItem, open_ids []int, scope_key str, today_str
                             }
                             x = x + 1
                         }
-                        if pe && px {
+                        if pe && (px || query_str != "" || filter_key != "all") {
                             ready = true
                         }
                     }
@@ -314,6 +522,9 @@ pub fn build_tree(all_items []WorkItem, open_ids []int, scope_key str, today_str
                             status: it.status,
                             status_label: status_label(it.status),
                             due_date: it.due_date,
+                            priority: it.priority,
+                            rollup_label: rollup_label(all_items, it.id),
+                            blocked_label: blocked_badge(all_items, all_links, it.id),
                             chevron: "·",
                             child_label: "",
                             has_children: false,
@@ -339,7 +550,7 @@ pub fn build_tree(all_items []WorkItem, open_ids []int, scope_key str, today_str
                             }
                             tr.child_label = f"${kids} 子项"
                         }
-                        if in_scope(it, scope_key, today_str) {
+                        if in_scope(it, scope_key, today_str) && matches_query_and_filter(all_items, all_links, it, query_str, filter_key, today_str) {
                             rows.push(tr)
                         }
                         emitted.push(it.id)
@@ -355,7 +566,7 @@ pub fn build_tree(all_items []WorkItem, open_ids []int, scope_key str, today_str
 }
 
 /// 看板行派生（列内序号 pos；列计数由调用方按 rows 统计）。
-pub fn build_board(all_items []WorkItem, scope_key str, today_str str) []BoardRow {
+pub fn build_board(all_items []WorkItem, all_links []ItemLink, scope_key str, today_str str, query_str str, filter_key str) []BoardRow {
     var rows []BoardRow = []
     var n_todo int = 0
     var n_doing int = 0
@@ -364,7 +575,7 @@ pub fn build_board(all_items []WorkItem, scope_key str, today_str str) []BoardRo
     var i int = 0
     while i < all_items.len() {
         var it WorkItem = all_items[i]
-        if in_scope(it, scope_key, today_str) {
+        if in_scope(it, scope_key, today_str) && matches_query_and_filter(all_items, all_links, it, query_str, filter_key, today_str) {
             var pos int = 0
             if it.status == "todo" {
                 pos = n_todo
@@ -388,6 +599,8 @@ pub fn build_board(all_items []WorkItem, scope_key str, today_str str) []BoardRo
                 pos: pos,
                 due_label: it.due_date,
                 priority: it.priority,
+                rollup_label: rollup_label(all_items, it.id),
+                blocked_label: blocked_badge(all_items, all_links, it.id),
                 notes: it.notes,
                 updated_at: it.updated_at,
             }
@@ -399,12 +612,12 @@ pub fn build_board(all_items []WorkItem, scope_key str, today_str str) []BoardRo
 }
 
 /// 清单行派生（next / done 两组）。
-pub fn build_list(all_items []WorkItem, scope_key str, today_str str) []ListRow {
+pub fn build_list(all_items []WorkItem, all_links []ItemLink, scope_key str, today_str str, query_str str, filter_key str) []ListRow {
     var rows []ListRow = []
     var i int = 0
     while i < all_items.len() {
         var it WorkItem = all_items[i]
-        if in_scope(it, scope_key, today_str) {
+        if in_scope(it, scope_key, today_str) && matches_query_and_filter(all_items, all_links, it, query_str, filter_key, today_str) {
             var group str = "next"
             var dm str = ""
             if it.status == "done" {
@@ -424,6 +637,9 @@ pub fn build_list(all_items []WorkItem, scope_key str, today_str str) []ListRow 
                 done_mark: dm,
                 parent_label: parent_label,
                 due_label: it.due_date,
+                priority: it.priority,
+                rollup_label: rollup_label(all_items, it.id),
+                blocked_label: blocked_badge(all_items, all_links, it.id),
                 status_label: status_label(it.status),
             }
             rows.push(lr)
@@ -467,6 +683,8 @@ pub fn build_manual_board(all_items []WorkItem, board_key str) []BoardRow {
                 pos: pos,
                 due_label: it.due_date,
                 priority: pri,
+                rollup_label: "",
+                blocked_label: "",
                 notes: it.notes,
                 updated_at: it.updated_at,
             }

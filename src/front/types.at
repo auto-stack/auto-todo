@@ -211,3 +211,20 @@ type GitTreeRow {
     indent_style str
     row_cls str
 }
+
+type PreferencesResult {
+    ok bool
+    err_code str
+    err_detail str
+    initial_view str
+    source str
+}
+
+type LinkDisplayRow {
+    id int
+    kind str
+    kind_label str
+    arrow str
+    target_title str
+    label str
+}

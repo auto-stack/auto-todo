@@ -106,3 +106,18 @@
 - 陌生结构继续拒写且零写入：`schema_v` 非 `1`/`2`、v2 缺表、或含白名单之外的
   用户表 → `schema_unsupported`，文件字节不动；损坏 → `corrupt`（沿
   basic-capabilities §3 的备份恢复契约）。
+
+## 7. 工作台深化、关系编辑与入口偏好（TODO-007 SD-01）
+
+> 状态：proposed（由 TODO-007 交付，待复审晋升 `canonical`）。
+
+- **「今天」范围**：`in_scope(it, "today", today)` 精确匹配 `status != "done" && due_date != "" && due_date <= today`。
+- **搜索与多维筛选**：路线树 / 看板 / 清单三视图共享 `search_query`（ASCII 大小写不敏感匹配 `title` / `notes` / `source_ref`）与 `filter_mode ∈ {all, open, done, blocked, overdue}`；切视图不丢筛选与选中项，路线树在启用搜索或筛选时自动穿透折叠父节点展示匹配子项。
+- **聚合进度与阻塞徽章**：含子项的工作项在三视图与详情面板展示 `done/total 已交付`；存在未完成 `depends` 目标的工作项展示 `阻塞` 徽章，前驱完成后实时消除。
+- **详情与关系交互**：
+  - `PUT /api/items/:id/details(id, notes, priority, expected_rev)` 更新原生工作项 `notes` 与 `priority ∈ {"", "P0", "P1", "P2"}`（非法返回 `invalid_priority`，版本冲突返回 `stale_revision`，`git:` 返回 `source_readonly`）。
+  - `PUT /api/items/:id` 重设 `parent_id` 时在写事务内校验自身/祖先环（`cycle_rejected`）与父项存在性（`not_found`）。
+  - 详情面板支持直接编辑 `notes`、`priority`、`parent_id` 并交互式增删 `depends` / `contributes` 关系。
+- **初始视图偏好**：
+  - `GET /api/preferences` 按 `AUTO_TODO_INITIAL_VIEW` 环境变量 → `<data_dir>/preferences.json` → 桌面存储 `AUTO_OS_DESKTOP_STORAGE` / `%APPDATA%/auto-os/desktop-storage.json` 的 `"todo.initial_view"` → 默认 `"tree"` 解析 `initial_view ∈ {tree, board, list}`。
+  - `PUT /api/preferences(initial_view)` 校验并持久化到 `<data_dir>/preferences.json`（非法值返回 `invalid_view`）。工作台 `Init` 自动切入解析到的初始视图。

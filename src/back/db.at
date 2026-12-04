@@ -9,7 +9,7 @@ use api: Todo, LoadResult, MutationResult, WorkItem, ItemsResult, ItemResult
 use api: ItemLink, LinksResult, LinkResult
 use api: BoardSummary, BoardsResult, ImportReceipt, ImportReceiptResult, ReceiptsResult
 use api: GitCard, GitNode, GitLink, GitDiag, GitBoardResult, SourceDocResult
-use api: HealthStatus, FpReceiptInfo, FpWorkItemsResult
+use api: HealthStatus, FpReceiptInfo, FpWorkItemsResult, PreferencesResult
 use repository
 use kanban_migrate
 use git_plans
@@ -600,4 +600,32 @@ pub fn fp_get(cred str, interface_version str, scope str, item_id int) FpWorkIte
 pub fn fp_receipt(cred str, interface_version str, operation_id str) FpWorkItemsResult {
     var js str = work_items_fp.fp_receipt(cred, interface_version, operation_id)
     return fp_result_of(js)
+}
+
+pub fn update_item_details(id int, notes str, priority str, expected_rev int) ItemResult {
+    var rj str = repository.repo_item_update_details(id, notes, priority, expected_rev)
+    return item_result_of(rj)
+}
+
+fn pref_result_of(js str) PreferencesResult {
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r PreferencesResult = PreferencesResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        initial_view: json.as_string(json.get(it, "initial_view")),
+        source: json.as_string(json.get(it, "source")),
+    }
+    return r
+}
+
+pub fn get_preferences() PreferencesResult {
+    var js str = repository.repo_preferences_get()
+    return pref_result_of(js)
+}
+
+pub fn set_preferences(initial_view str) PreferencesResult {
+    var js str = repository.repo_preferences_put(initial_view)
+    return pref_result_of(js)
 }

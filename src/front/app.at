@@ -43,8 +43,11 @@ widget App {
         AskDeleteCard(int), ConfirmDeleteCard(int), CancelDeleteCard,
         ToggleGitArchived, ToggleGitExpand(str), SelectGitItem(str), OpenGitSource,
         ToggleExpand(int), SelectItem(int),
+        SetSearch(str), SetFilter(str),
         OpenCreator(str), CancelCreator, NewTitle(str), NewDue(str), NewKind(str), CreateNew,
-        OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), CommitEdit,
+        OpenEdit, CancelEdit, EditTitle(str), EditDue(str), EditStatus(str), EditParent(int), CommitEdit,
+        ToggleLinkPicker(str), CancelLinkPicker, PickLinkCandidate(int), AddDepends(int), AddContributes(int), RemoveLink(int),
+        SaveInitialView(str),
         AskDelete, CancelDelete, DeleteSelected,
         MoveItem(int, str), ShiftItem(int, int),
         OpenItemSource,
@@ -167,6 +170,44 @@ widget App {
                                 onclick: .SetView("list")
                                 style: if .store.view_mode == "list" { seg_on } else { seg }
                                 text "清单" { style: "text-sm" }
+                            }
+                        }
+                        button "设为默认视图" {
+                            onclick: .SaveInitialView(.store.view_mode)
+                            style: ghost_btn
+                        }
+                        row {
+                            style: "items-center gap-2 flex-1 min-w-0 pl-3"
+                            input {
+                                value: .store.search_query
+                                oninput: .SetSearch
+                                placeholder: "搜索工作项…"
+                                style: "w-48 h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary"
+                            }
+                            button {
+                                onclick: .SetFilter("all")
+                                style: if .store.filter_mode == "all" { chip_on } else { chip }
+                                text "全部" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .SetFilter("open")
+                                style: if .store.filter_mode == "open" { chip_on } else { chip }
+                                text "未完成" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .SetFilter("done")
+                                style: if .store.filter_mode == "done" { chip_on } else { chip }
+                                text "已交付" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .SetFilter("blocked")
+                                style: if .store.filter_mode == "blocked" { chip_on } else { chip }
+                                text "阻塞" { style: "text-xs" }
+                            }
+                            button {
+                                onclick: .SetFilter("overdue")
+                                style: if .store.filter_mode == "overdue" { chip_on } else { chip }
+                                text "逾期" { style: "text-xs" }
                             }
                         }
                     } else if .store.active_board_kind == "lang_plans" {
@@ -311,6 +352,15 @@ widget App {
                                         }
                                         row {
                                             style: "items-center gap-2 shrink-0"
+                                            if tr.blocked_label != "" {
+                                                text tr.blocked_label { style: "text-xs px-1.5 py-0.5 rounded bg-destructive/10 text-destructive font-medium" }
+                                            }
+                                            if tr.rollup_label != "" {
+                                                text tr.rollup_label { style: "text-xs text-primary" }
+                                            }
+                                            if tr.priority != "" {
+                                                text tr.priority { style: "text-xs text-muted-foreground" }
+                                            }
                                             // 非「待开始」的行显示状态，看板换列后树里能立刻看到
                                             if tr.status != "todo" {
                                                 text tr.status_label { style: "text-xs text-muted-foreground" }
@@ -357,6 +407,17 @@ widget App {
                                                         }
                                                     }
                                                     text b.meta { style: "text-xs text-muted-foreground" }
+                                                    if b.blocked_label != "" || b.rollup_label != "" {
+                                                        row {
+                                                            style: "items-center gap-2"
+                                                            if b.blocked_label != "" {
+                                                                text b.blocked_label { style: "text-xs px-1.5 py-0.5 rounded bg-destructive/10 text-destructive font-medium" }
+                                                            }
+                                                            if b.rollup_label != "" {
+                                                                text b.rollup_label { style: "text-xs text-primary" }
+                                                            }
+                                                        }
+                                                    }
                                                     row {
                                                         style: "items-center gap-1 pt-1"
                                                         button {
@@ -404,6 +465,17 @@ widget App {
                                                         }
                                                     }
                                                     text b.meta { style: "text-xs text-muted-foreground" }
+                                                    if b.blocked_label != "" || b.rollup_label != "" {
+                                                        row {
+                                                            style: "items-center gap-2"
+                                                            if b.blocked_label != "" {
+                                                                text b.blocked_label { style: "text-xs px-1.5 py-0.5 rounded bg-destructive/10 text-destructive font-medium" }
+                                                            }
+                                                            if b.rollup_label != "" {
+                                                                text b.rollup_label { style: "text-xs text-primary" }
+                                                            }
+                                                        }
+                                                    }
                                                     row {
                                                         style: "items-center gap-1 pt-1"
                                                         button {
@@ -457,6 +529,17 @@ widget App {
                                                         }
                                                     }
                                                     text b.meta { style: "text-xs text-muted-foreground" }
+                                                    if b.blocked_label != "" || b.rollup_label != "" {
+                                                        row {
+                                                            style: "items-center gap-2"
+                                                            if b.blocked_label != "" {
+                                                                text b.blocked_label { style: "text-xs px-1.5 py-0.5 rounded bg-destructive/10 text-destructive font-medium" }
+                                                            }
+                                                            if b.rollup_label != "" {
+                                                                text b.rollup_label { style: "text-xs text-primary" }
+                                                            }
+                                                        }
+                                                    }
                                                     row {
                                                         style: "items-center gap-1 pt-1"
                                                         button {
@@ -510,6 +593,17 @@ widget App {
                                                         }
                                                     }
                                                     text b.meta { style: "text-xs text-muted-foreground" }
+                                                    if b.blocked_label != "" || b.rollup_label != "" {
+                                                        row {
+                                                            style: "items-center gap-2"
+                                                            if b.blocked_label != "" {
+                                                                text b.blocked_label { style: "text-xs px-1.5 py-0.5 rounded bg-destructive/10 text-destructive font-medium" }
+                                                            }
+                                                            if b.rollup_label != "" {
+                                                                text b.rollup_label { style: "text-xs text-primary" }
+                                                            }
+                                                        }
+                                                    }
                                                     row {
                                                         style: "items-center gap-1 pt-1"
                                                         button {
@@ -562,6 +656,12 @@ widget App {
                                             }
                                             row {
                                                 style: "items-center gap-2 shrink-0"
+                                                if lr.blocked_label != "" {
+                                                    text lr.blocked_label { style: "text-xs px-1.5 py-0.5 rounded bg-destructive/10 text-destructive font-medium" }
+                                                }
+                                                if lr.rollup_label != "" {
+                                                    text lr.rollup_label { style: "text-xs text-primary" }
+                                                }
                                                 text lr.status_label { style: "text-xs text-muted-foreground" }
                                                 if lr.due_label != "" {
                                                     text lr.due_label { style: "text-xs text-muted-foreground" }
@@ -1185,6 +1285,54 @@ widget App {
                                             text "已交付" { style: "text-xs" }
                                         }
                                     }
+                                    text "备注" { style: "text-xs text-muted-foreground" }
+                                    input {
+                                        value: .store.edit_notes
+                                        oninput: .EditNotes
+                                        placeholder: "工作项备注…"
+                                        style: field_input
+                                    }
+                                    text "优先级" { style: "text-xs text-muted-foreground" }
+                                    row {
+                                        style: "items-center gap-1"
+                                        button {
+                                            onclick: .EditPriority("")
+                                            style: if .store.edit_priority == "" { chip_on } else { chip }
+                                            text "无" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditPriority("P0")
+                                            style: if .store.edit_priority == "P0" { chip_on } else { chip }
+                                            text "P0" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditPriority("P1")
+                                            style: if .store.edit_priority == "P1" { chip_on } else { chip }
+                                            text "P1" { style: "text-xs" }
+                                        }
+                                        button {
+                                            onclick: .EditPriority("P2")
+                                            style: if .store.edit_priority == "P2" { chip_on } else { chip }
+                                            text "P2" { style: "text-xs" }
+                                        }
+                                    }
+                                    text "上级" { style: "text-xs text-muted-foreground" }
+                                    row {
+                                        style: "items-center gap-1 flex-wrap"
+                                        button {
+                                            onclick: .EditParent(0)
+                                            style: if .store.edit_parent == 0 { chip_on } else { chip }
+                                            text "无（顶层）" { style: "text-xs" }
+                                        }
+                                        for pc in .store.sel_parent_candidates {
+                                            button {
+                                                key: pc.id
+                                                onclick: .EditParent(pc.id)
+                                                style: if .store.edit_parent == pc.id { chip_on } else { chip }
+                                                text pc.title { style: "text-xs" }
+                                            }
+                                        }
+                                    }
                                     row {
                                         style: "items-center gap-2 pt-1"
                                         button "保存" {
@@ -1221,6 +1369,34 @@ widget App {
                                     if .store.sel_child_label != "" {
                                         text f"${.store.sel_child_label}" { style: "text-xs text-muted-foreground" }
                                     }
+                                    if .store.sel_rollup != "" {
+                                        row {
+                                            style: "items-center justify-between"
+                                            text "聚合进度" { style: "text-xs text-muted-foreground" }
+                                            text .store.sel_rollup { style: "text-xs text-primary font-medium" }
+                                        }
+                                    }
+                                    if .store.sel_blocked_label != "" {
+                                        row {
+                                            style: "items-center justify-between"
+                                            text "依赖阻塞" { style: "text-xs text-muted-foreground" }
+                                            text .store.sel_blocked_label { style: "text-xs text-destructive font-medium" }
+                                        }
+                                    }
+                                    if .store.sel_priority != "" {
+                                        row {
+                                            style: "items-center justify-between"
+                                            text "优先级" { style: "text-xs text-muted-foreground" }
+                                            text .store.sel_priority { style: "text-xs text-foreground" }
+                                        }
+                                    }
+                                    if .store.sel_notes != "" {
+                                        col {
+                                            style: "gap-1 pt-1"
+                                            text "备注" { style: "text-xs text-muted-foreground" }
+                                            text .store.sel_notes { style: "text-xs text-foreground whitespace-pre-wrap" }
+                                        }
+                                    }
                                     row {
                                         style: "items-center justify-between"
                                         text "来源" { style: "text-xs text-muted-foreground" }
@@ -1255,6 +1431,54 @@ widget App {
                                         style: "items-center gap-1.5 px-2 py-1.5 border border-border rounded-md"
                                         icon (name: "git-branch", size: 12, style: "text-muted-foreground shrink-0")
                                         text .store.sel_contrib_label { style: "text-xs text-foreground" }
+                                    }
+                                    row {
+                                        style: "items-center gap-2 pt-1"
+                                        button "+ 依赖" {
+                                            onclick: .ToggleLinkPicker("depends")
+                                            style: ghost_btn
+                                        }
+                                        button "+ 贡献" {
+                                            onclick: .ToggleLinkPicker("contributes")
+                                            style: ghost_btn
+                                        }
+                                    }
+                                    if .store.sel_link_rows.len() > 0 {
+                                        col {
+                                            style: "gap-1 pt-1"
+                                            for lk in .store.sel_link_rows {
+                                                row {
+                                                    key: lk.id
+                                                    style: "items-center justify-between gap-2 px-2 py-1 rounded border border-border"
+                                                    text lk.label { style: "text-xs text-foreground truncate flex-1" }
+                                                    button "移除" {
+                                                        onclick: .RemoveLink(lk.id)
+                                                        style: danger_btn
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if .store.link_picker_open {
+                                        col {
+                                            style: "gap-1.5 p-2 rounded-md bg-muted/40 border border-border"
+                                            row {
+                                                style: "items-center justify-between"
+                                                text f"选择目标（${.store.link_picker_kind}）" { style: "text-xs font-medium text-foreground" }
+                                                button "取消" {
+                                                    onclick: .CancelLinkPicker
+                                                    style: ghost_btn
+                                                }
+                                            }
+                                            for cand in .store.sel_link_candidates {
+                                                button {
+                                                    key: cand.id
+                                                    onclick: .PickLinkCandidate(cand.id)
+                                                    style: ghost_btn
+                                                    text cand.title { style: "text-xs text-left truncate w-full" }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 row {
@@ -1388,6 +1612,14 @@ widget App {
             store.SelectItem(id)
         }
 
+        .SetSearch(q) -> {
+            store.SetSearch(q)
+        }
+
+        .SetFilter(fm) -> {
+            store.SetFilter(fm)
+        }
+
         .OpenCreator(k) -> {
             store.OpenCreator(k)
         }
@@ -1430,6 +1662,38 @@ widget App {
 
         .EditStatus(s) -> {
             store.EditStatus(s)
+        }
+
+        .EditParent(pid) -> {
+            store.EditParent(pid)
+        }
+
+        .ToggleLinkPicker(k) -> {
+            store.ToggleLinkPicker(k)
+        }
+
+        .CancelLinkPicker -> {
+            store.CancelLinkPicker()
+        }
+
+        .PickLinkCandidate(other) -> {
+            store.PickLinkCandidate(other)
+        }
+
+        .AddDepends(other) -> {
+            store.AddDepends(other)
+        }
+
+        .AddContributes(other) -> {
+            store.AddContributes(other)
+        }
+
+        .RemoveLink(lid) -> {
+            store.RemoveLink(lid)
+        }
+
+        .SaveInitialView(v) -> {
+            store.SaveInitialView(v)
         }
 
         .CommitEdit -> {
