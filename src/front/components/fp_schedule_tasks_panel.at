@@ -1,0 +1,121 @@
+// fp_schedule_tasks_panel.at — 可嵌入日程行动项面板（TODO-009 T-02）。
+//
+// 纯 props/回调驱动：零 store、零网络依赖，宿主持有草稿与状态。
+// 所有内部消息在 on { ... } 中显式声明，确保 Vue 与 VM 双端一致转发。
+
+type FpScheduleTaskRow {
+    id int
+    id_label str
+    title str
+    due_date str
+    status str
+    status_label str
+    recurrence_label str
+    rev int
+    is_done bool
+}
+
+widget FpScheduleTasksPanel (date_label: str, draft_title: str, tasks: []FpScheduleTaskRow, loading: bool, error_msg: str, on_draft_edit: msg, on_create: msg, on_toggle_done: msg, on_reschedule_next_day: msg, on_retry: msg) {
+    msg { DraftEdit(str), Create, ToggleDone(int), RescheduleNextDay(int), Retry }
+
+    model {
+        var last_draft str = ""
+    }
+
+    view {
+        col {
+            style: "w-full items-stretch gap-2 pt-3 mt-3 border-t border-border"
+
+            row {
+                style: "w-full items-center justify-between gap-2"
+                row {
+                    style: "items-center gap-1.5 w-auto"
+                    icon (name: "check-square", size: 14, style: "text-primary")
+                    text f"${.date_label} 的行动项" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
+                }
+            }
+
+            if .error_msg != "" {
+                row {
+                    style: "w-full items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-destructive/30 bg-destructive/10"
+                    text .error_msg { style: "text-xs text-destructive flex-1" }
+                    button {
+                        onclick: .Retry
+                        style: "h-6 w-auto border border-border px-2 rounded bg-background text-xs text-foreground"
+                        text "重试" { style: "text-xs" }
+                    }
+                }
+            }
+
+            row {
+                style: "w-full items-center gap-2"
+                input {
+                    value: .draft_title
+                    oninput: .DraftEdit
+                    onenter: .Create
+                    placeholder: "添加当日到期行动项…"
+                    style: "flex-1 h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground outline-none"
+                }
+                button {
+                    onclick: .Create
+                    style: "h-8 w-auto border-0 px-3 rounded-md bg-primary text-primary-foreground text-xs font-medium"
+                    text "添加任务" { style: "text-xs" }
+                }
+            }
+
+            if .loading {
+                text "正在同步工作项…" { style: "text-xs text-muted-foreground" }
+            }
+
+            if .tasks.len() == 0 {
+                text "当日暂无到期行动项" { style: "text-xs text-muted-foreground py-1" }
+            } else {
+                col {
+                    style: "w-full items-stretch gap-1"
+                    for tk in .tasks {
+                        row {
+                            key: tk.id
+                            style: "w-full items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-border bg-background"
+                            row {
+                                style: "items-center gap-1.5 flex-1 min-w-0"
+                                text tk.id_label { style: "text-xs font-medium text-primary shrink-0" }
+                                text tk.title { style: "text-xs text-foreground truncate flex-1" }
+                                if tk.recurrence_label != "" {
+                                    text tk.recurrence_label { style: "text-xs px-1 py-0.5 rounded bg-primary/10 text-primary shrink-0" }
+                                }
+                                text tk.status_label { style: "text-xs text-muted-foreground shrink-0" }
+                            }
+                            row {
+                                style: "items-center gap-1 shrink-0"
+                                button {
+                                    onclick: .RescheduleNextDay(tk.id)
+                                    style: "h-6 w-auto border border-border px-1.5 rounded text-xs text-muted-foreground hover:bg-accent"
+                                    text "+1天" { style: "text-xs" }
+                                }
+                                button {
+                                    onclick: .ToggleDone(tk.id)
+                                    style: "h-6 w-auto border border-border px-2 rounded text-xs text-foreground hover:bg-accent"
+                                    if tk.is_done {
+                                        text "重开" { style: "text-xs" }
+                                    } else {
+                                        text "完成" { style: "text-xs" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    on {
+        .DraftEdit(v) -> {
+            .last_draft = v
+        }
+        .Create -> { }
+        .ToggleDone(id) -> { }
+        .RescheduleNextDay(id) -> { }
+        .Retry -> { }
+    }
+}

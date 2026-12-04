@@ -1,6 +1,6 @@
-// workitemsfp —— Work Items FeaturePack build-time UI package (TODO-006 T-03).
+// workitemsfp —— Work Items FeaturePack build-time UI package (TODO-006 / TODO-009).
 name: "workitemsfp"
-version: "0.1.0"
+version: "0.2.0"
 scene: "ui"
 render: "vue"
 title: "Work Items FeaturePack"

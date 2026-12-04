@@ -534,6 +534,34 @@ pub fn fp_v1_receipt(cred str, interface_version str, operation_id str) FpWorkIt
     return db.fp_receipt(cred, interface_version, operation_id)
 }
 
+/// Query native scheduled items within [from_date, to_date] for an authorized scope
+/// POST /api/fp/v1/query-schedule
+#[api(method = "POST", path = "/api/fp/v1/query-schedule")]
+pub fn fp_v1_query_schedule(cred str, interface_version str, scope str, from_date str, to_date str) FpWorkItemsResult {
+    return db.fp_query_schedule(cred, interface_version, scope, from_date, to_date)
+}
+
+/// Idempotently create a scheduled action item bound to scope
+/// POST /api/fp/v1/schedule-create
+#[api(method = "POST", path = "/api/fp/v1/schedule-create")]
+pub fn fp_v1_schedule_create(cred str, interface_version str, attempt_id str, operation_id str, scope str, title str, due_date str, recurrence str, ref_title str, ref_locator str) FpWorkItemsResult {
+    return db.fp_schedule_create(cred, interface_version, attempt_id, operation_id, scope, title, due_date, recurrence, ref_title, ref_locator)
+}
+
+/// Idempotently reschedule a work item with expected_rev check (rejects git: items)
+/// POST /api/fp/v1/reschedule
+#[api(method = "POST", path = "/api/fp/v1/reschedule")]
+pub fn fp_v1_reschedule(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, due_date str, expected_rev int) FpWorkItemsResult {
+    return db.fp_reschedule(cred, interface_version, attempt_id, operation_id, scope, item_id, due_date, expected_rev)
+}
+
+/// Idempotently unlink a scope reference from a work item without deleting the item
+/// POST /api/fp/v1/unlink
+#[api(method = "POST", path = "/api/fp/v1/unlink")]
+pub fn fp_v1_unlink(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int) FpWorkItemsResult {
+    return db.fp_unlink(cred, interface_version, attempt_id, operation_id, scope, item_id)
+}
+
 // ═══════════════════════════════════════════════════════════
 // TODO-001 / T-01 能力探针（AUTO_TODO_PROBE=1 门禁在 probe 内部；
 // 其余一律返回 "disabled"。门禁常留作能力回归入口）

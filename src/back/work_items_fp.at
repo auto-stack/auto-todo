@@ -605,14 +605,20 @@ pub fn fp_set_done(cred str, interface_version str, attempt_id str, operation_id
     if cur_src.starts_with("git:") {
         return fp_err("source_readonly", "git item is read-only")
     }
-    // Verify item is bound to the authorized scope
+    // Verify item is bound to the authorized scope (calendar:schedule allows native scheduled items)
+    var cur_bid str = json.as_string(json.get(cur_v, "board_id"))
+    var cur_due str = json.as_string(json.get(cur_v, "due_date"))
     var ref_rows List<List<str>> = db.query("SELECT COUNT(*) FROM fp_item_refs WHERE item_id=" + item_s + " AND scope=" + fp_sql_str(scope))
     var linked_cnt int = 0
     if ref_rows.len() > 0 {
         var rr0 = ref_rows[0]
         linked_cnt = fp_parse_int(rr0[0])
     }
-    if cur_src != scope && linked_cnt == 0 {
+    var scope_ok bool = cur_src == scope || linked_cnt > 0
+    if scope == "calendar:schedule" && cur_bid == "" && cur_due != "" {
+        scope_ok = true
+    }
+    if scope_ok == false {
         return fp_err("permission_denied", "item is not in scope " + scope)
     }
 
@@ -664,6 +670,268 @@ pub fn fp_set_done(cred str, interface_version str, attempt_id str, operation_id
     var rc_js str = "{\"status\":\"committed\",\"operation_id\":" + json.encode(operation_id) + ",\"principal\":" + json.encode(principal) + ",\"op_kind\":\"set_done\",\"item_id\":" + item_s + ",\"rev\":" + nrev_s + ",\"scope\":" + json.encode(scope) + "}"
     var resp_js str = "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":" + nrev_s + ",\"item\":" + after_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
     var rc_ins int = db.exec("INSERT INTO fp_receipts(principal, operation_id, op_kind, payload_hash, item_id, rev, response_json, created_at) VALUES(" + fp_sql_str(principal) + ", " + fp_sql_str(operation_id) + ", 'set_done', " + fp_sql_str(phash) + ", " + item_s + ", " + nrev_s + ", " + fp_sql_str(resp_js) + ", datetime('now','localtime'))")
+    if rc_ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_receipts failed")
+    }
+    if db.exec("COMMIT") < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "commit failed")
+    }
+    repository.backup_after_commit(db)
+    return resp_js
+}
+
+/// POST /api/fp/v1/query-schedule — 按日期闭区间查询原生非看板到期工作项
+pub fn fp_query_schedule(cred str, interface_version str, scope str, from_date str, to_date str) str {
+    var auth_js str = fp_authorize(cred, interface_version, "query_schedule", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    if fp_is_valid_ymd(from_date) == false || fp_is_valid_ymd(to_date) == false || from_date > to_date {
+        return fp_err("invalid_date", "from_date and to_date must be YYYY-MM-DD with from_date <= to_date")
+    }
+    var oerr str = repository.open_repository()
+    if oerr != "" {
+        return fp_err(oerr, "open_repository failed")
+    }
+    var db = sqlite.open(repository.db_path())
+    var rows List<List<str>> = db.query("SELECT id FROM work_items WHERE board_id='' AND source_ref NOT LIKE 'git:%' AND due_date >= " + fp_sql_str(from_date) + " AND due_date <= " + fp_sql_str(to_date) + " ORDER BY due_date ASC, sort_order ASC, id ASC")
+    var items_arr str = "["
+    var i int = 0
+    for i < rows.len() {
+        var r = rows[i]
+        var iid int = fp_parse_int(r[0])
+        var it_js str = fp_read_item_json(db, iid)
+        if it_js != "" {
+            if items_arr != "[" {
+                items_arr = items_arr + ","
+            }
+            items_arr = items_arr + it_js
+        }
+        i = i + 1
+    }
+    items_arr = items_arr + "]"
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":0,\"item\":" + fp_empty_item_json() + ",\"items\":" + items_arr + ",\"candidates\":[],\"receipt\":{\"status\":\"not_observed\"}}"
+}
+
+/// POST /api/fp/v1/schedule-create — 幂等创建带 due_date/recurrence 的行动项并写入 fp_item_refs
+pub fn fp_schedule_create(cred str, interface_version str, attempt_id str, operation_id str, scope str, title str, due_date str, recurrence str, ref_title str, ref_locator str) str {
+    var auth_js str = fp_authorize(cred, interface_version, "schedule_create", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    if fp_is_blank(operation_id) {
+        return fp_err("blank_input", "operation_id required")
+    }
+    if fp_is_blank(title) {
+        return fp_err("blank_input", "title must not be blank")
+    }
+    if fp_is_valid_ymd(due_date) == false {
+        return fp_err("invalid_date", "due_date must be YYYY-MM-DD")
+    }
+    if recurrence != "" && recurrence != "daily" && recurrence != "weekly" && recurrence != "monthly" {
+        return fp_err("invalid_recurrence", "recurrence must be '', daily, weekly, or monthly")
+    }
+    var clean_title str = title.trim()
+    var oerr str = repository.open_repository()
+    if oerr != "" {
+        return fp_err(oerr, "open_repository failed")
+    }
+    var dbp str = repository.db_path()
+    var db = sqlite.open(dbp)
+    var phash str = "schedule_create|" + json.encode(scope) + "|" + json.encode(clean_title) + "|" + json.encode(due_date) + "|" + json.encode(recurrence)
+    var prev str = fp_lookup_receipt(db, principal, operation_id, phash)
+    if prev == "CONFLICT" {
+        return fp_err("operation_conflict", "operation_id reused with different payload")
+    }
+    if prev != "" {
+        return fp_mark_replayed(prev)
+    }
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return fp_err("second_writer", "database busy")
+    }
+    var nid int = fp_next_id_on(db)
+    var tail int = fp_tail_order(db, "todo")
+    var nid_s str = json.encode(nid)
+    var tail_s str = json.encode(tail)
+    var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, priority, board_id, created_at, updated_at, recurrence, next_occurrence_id) VALUES(" + nid_s + ", 'action', " + fp_sql_str(clean_title) + ", 'todo', 0, " + fp_sql_str(due_date) + ", " + tail_s + ", " + fp_sql_str(scope) + ", " + fp_sql_str(ref_title) + ", 1, '', '', datetime('now','localtime'), datetime('now','localtime'), " + fp_sql_str(recurrence) + ", 0)")
+    if ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert work_items failed")
+    }
+    fp_bump_next_id_on(db, nid)
+    var r_ins int = db.exec("INSERT OR IGNORE INTO fp_item_refs(item_id, scope, ref_title, ref_locator, principal, created_at) VALUES(" + nid_s + ", " + fp_sql_str(scope) + ", " + fp_sql_str(ref_title) + ", " + fp_sql_str(ref_locator) + ", " + fp_sql_str(principal) + ", datetime('now','localtime'))")
+    if r_ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_item_refs failed")
+    }
+    var item_js str = fp_read_item_json(db, nid)
+    var rc_js str = "{\"status\":\"committed\",\"operation_id\":" + json.encode(operation_id) + ",\"principal\":" + json.encode(principal) + ",\"op_kind\":\"schedule_create\",\"item_id\":" + nid_s + ",\"rev\":1,\"scope\":" + json.encode(scope) + "}"
+    var resp_js str = "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":1,\"item\":" + item_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
+    var rc_ins int = db.exec("INSERT INTO fp_receipts(principal, operation_id, op_kind, payload_hash, item_id, rev, response_json, created_at) VALUES(" + fp_sql_str(principal) + ", " + fp_sql_str(operation_id) + ", 'schedule_create', " + fp_sql_str(phash) + ", " + nid_s + ", 1, " + fp_sql_str(resp_js) + ", datetime('now','localtime'))")
+    if rc_ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_receipts failed")
+    }
+    if db.exec("COMMIT") < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "commit failed")
+    }
+    repository.backup_after_commit(db)
+    return resp_js
+}
+
+/// POST /api/fp/v1/reschedule — 幂等 + expected_rev 改期（拒 git: 只读项）
+pub fn fp_reschedule(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, due_date str, expected_rev int) str {
+    var auth_js str = fp_authorize(cred, interface_version, "reschedule", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    if fp_is_blank(operation_id) {
+        return fp_err("blank_input", "operation_id required")
+    }
+    if due_date != "" && fp_is_valid_ymd(due_date) == false {
+        return fp_err("invalid_date", "due_date must be '' or YYYY-MM-DD")
+    }
+    var oerr str = repository.open_repository()
+    if oerr != "" {
+        return fp_err(oerr, "open_repository failed")
+    }
+    var db = sqlite.open(repository.db_path())
+    var item_s str = json.encode(item_id)
+    var erev_s str = json.encode(expected_rev)
+    var phash str = "reschedule|" + json.encode(scope) + "|" + item_s + "|" + json.encode(due_date) + "|" + erev_s
+    var prev str = fp_lookup_receipt(db, principal, operation_id, phash)
+    if prev == "CONFLICT" {
+        return fp_err("operation_conflict", "operation_id reused with different payload")
+    }
+    if prev != "" {
+        return fp_mark_replayed(prev)
+    }
+    var cur_js str = fp_read_item_json(db, item_id)
+    if cur_js == "" {
+        return fp_err("not_found", "item not found")
+    }
+    var cur_v = json.parse(cur_js)
+    var cur_src str = json.as_string(json.get(cur_v, "source_ref"))
+    if cur_src.starts_with("git:") {
+        return fp_err("source_readonly", "git item is read-only")
+    }
+    var cur_bid str = json.as_string(json.get(cur_v, "board_id"))
+    var cur_due str = json.as_string(json.get(cur_v, "due_date"))
+    var ref_rows List<List<str>> = db.query("SELECT COUNT(*) FROM fp_item_refs WHERE item_id=" + item_s + " AND scope=" + fp_sql_str(scope))
+    var linked_cnt int = 0
+    if ref_rows.len() > 0 {
+        var rr0 = ref_rows[0]
+        linked_cnt = fp_parse_int(rr0[0])
+    }
+    var scope_ok bool = cur_src == scope || linked_cnt > 0
+    if scope == "calendar:schedule" && cur_bid == "" && cur_due != "" {
+        scope_ok = true
+    }
+    if scope_ok == false {
+        return fp_err("permission_denied", "item is not in scope " + scope)
+    }
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return fp_err("second_writer", "database busy")
+    }
+    var cur2_js str = fp_read_item_json(db, item_id)
+    var cur2_v = json.parse(cur2_js)
+    var cur_rev int = json.as_int(json.get(cur2_v, "rev"))
+    if expected_rev > 0 && expected_rev != cur_rev {
+        db.exec("ROLLBACK")
+        var cr_s str = json.encode(cur_rev)
+        return "{\"ok\":false,\"err_code\":\"stale_revision\",\"err_detail\":\"revision conflict\",\"replayed\":false,\"current_rev\":" + cr_s + ",\"item\":" + cur2_js + ",\"items\":[],\"candidates\":[],\"receipt\":{\"status\":\"not_observed\"}}"
+    }
+    var new_rev int = cur_rev + 1
+    var nrev_s str = json.encode(new_rev)
+    var up int = db.exec("UPDATE work_items SET due_date=" + fp_sql_str(due_date) + ", rev=" + nrev_s + ", updated_at=datetime('now','localtime') WHERE id=" + item_s)
+    if up < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "update failed")
+    }
+    var after_js str = fp_read_item_json(db, item_id)
+    var rc_js str = "{\"status\":\"committed\",\"operation_id\":" + json.encode(operation_id) + ",\"principal\":" + json.encode(principal) + ",\"op_kind\":\"reschedule\",\"item_id\":" + item_s + ",\"rev\":" + nrev_s + ",\"scope\":" + json.encode(scope) + "}"
+    var resp_js str = "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":" + nrev_s + ",\"item\":" + after_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
+    var rc_ins int = db.exec("INSERT INTO fp_receipts(principal, operation_id, op_kind, payload_hash, item_id, rev, response_json, created_at) VALUES(" + fp_sql_str(principal) + ", " + fp_sql_str(operation_id) + ", 'reschedule', " + fp_sql_str(phash) + ", " + item_s + ", " + nrev_s + ", " + fp_sql_str(resp_js) + ", datetime('now','localtime'))")
+    if rc_ins < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "insert fp_receipts failed")
+    }
+    if db.exec("COMMIT") < 0 {
+        db.exec("ROLLBACK")
+        return fp_err("storage_unwritable", "commit failed")
+    }
+    repository.backup_after_commit(db)
+    return resp_js
+}
+
+/// POST /api/fp/v1/unlink — 幂等解除 scope 与工作项的关联（不删除 work_items 本体）
+pub fn fp_unlink(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int) str {
+    var auth_js str = fp_authorize(cred, interface_version, "unlink", scope, true)
+    var auth = json.parse(auth_js)
+    var a_ok str = json.encode(json.get(auth, "ok"))
+    if a_ok != "true" {
+        var ec str = json.as_string(json.get(auth, "err_code"))
+        var ed str = json.as_string(json.get(auth, "err_detail"))
+        return fp_err(ec, ed)
+    }
+    var principal str = json.as_string(json.get(auth, "principal"))
+    if fp_is_blank(operation_id) {
+        return fp_err("blank_input", "operation_id required")
+    }
+    var oerr str = repository.open_repository()
+    if oerr != "" {
+        return fp_err(oerr, "open_repository failed")
+    }
+    var db = sqlite.open(repository.db_path())
+    var item_s str = json.encode(item_id)
+    var phash str = "unlink|" + json.encode(scope) + "|" + item_s
+    var prev str = fp_lookup_receipt(db, principal, operation_id, phash)
+    if prev == "CONFLICT" {
+        return fp_err("operation_conflict", "operation_id reused with different payload")
+    }
+    if prev != "" {
+        return fp_mark_replayed(prev)
+    }
+    var cur_js str = fp_read_item_json(db, item_id)
+    if cur_js == "" {
+        return fp_err("not_found", "item not found")
+    }
+    var cur_v = json.parse(cur_js)
+    var cur_src str = json.as_string(json.get(cur_v, "source_ref"))
+    if cur_src.starts_with("git:") {
+        return fp_err("source_readonly", "git item is read-only")
+    }
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return fp_err("second_writer", "database busy")
+    }
+    db.exec("DELETE FROM fp_item_refs WHERE item_id=" + item_s + " AND scope=" + fp_sql_str(scope))
+    if cur_src == scope {
+        db.exec("UPDATE work_items SET source_ref='', updated_at=datetime('now','localtime') WHERE id=" + item_s)
+    }
+    var after_js str = fp_read_item_json(db, item_id)
+    var after_v = json.parse(after_js)
+    var cur_rev int = json.as_int(json.get(after_v, "rev"))
+    var crev_s str = json.encode(cur_rev)
+    var rc_js str = "{\"status\":\"committed\",\"operation_id\":" + json.encode(operation_id) + ",\"principal\":" + json.encode(principal) + ",\"op_kind\":\"unlink\",\"item_id\":" + item_s + ",\"rev\":" + crev_s + ",\"scope\":" + json.encode(scope) + "}"
+    var resp_js str = "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"replayed\":false,\"current_rev\":" + crev_s + ",\"item\":" + after_js + ",\"items\":[],\"candidates\":[],\"receipt\":" + rc_js + "}"
+    var rc_ins int = db.exec("INSERT INTO fp_receipts(principal, operation_id, op_kind, payload_hash, item_id, rev, response_json, created_at) VALUES(" + fp_sql_str(principal) + ", " + fp_sql_str(operation_id) + ", 'unlink', " + fp_sql_str(phash) + ", " + item_s + ", " + crev_s + ", " + fp_sql_str(resp_js) + ", datetime('now','localtime'))")
     if rc_ins < 0 {
         db.exec("ROLLBACK")
         return fp_err("storage_unwritable", "insert fp_receipts failed")

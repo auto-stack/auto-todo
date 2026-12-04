@@ -604,6 +604,26 @@ pub fn fp_receipt(cred str, interface_version str, operation_id str) FpWorkItems
     return fp_result_of(js)
 }
 
+pub fn fp_query_schedule(cred str, interface_version str, scope str, from_date str, to_date str) FpWorkItemsResult {
+    var js str = work_items_fp.fp_query_schedule(cred, interface_version, scope, from_date, to_date)
+    return fp_result_of(js)
+}
+
+pub fn fp_schedule_create(cred str, interface_version str, attempt_id str, operation_id str, scope str, title str, due_date str, recurrence str, ref_title str, ref_locator str) FpWorkItemsResult {
+    var js str = work_items_fp.fp_schedule_create(cred, interface_version, attempt_id, operation_id, scope, title, due_date, recurrence, ref_title, ref_locator)
+    return fp_result_of(js)
+}
+
+pub fn fp_reschedule(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int, due_date str, expected_rev int) FpWorkItemsResult {
+    var js str = work_items_fp.fp_reschedule(cred, interface_version, attempt_id, operation_id, scope, item_id, due_date, expected_rev)
+    return fp_result_of(js)
+}
+
+pub fn fp_unlink(cred str, interface_version str, attempt_id str, operation_id str, scope str, item_id int) FpWorkItemsResult {
+    var js str = work_items_fp.fp_unlink(cred, interface_version, attempt_id, operation_id, scope, item_id)
+    return fp_result_of(js)
+}
+
 pub fn update_item_details(id int, notes str, priority str, expected_rev int) ItemResult {
     var rj str = repository.repo_item_update_details(id, notes, priority, expected_rev)
     return item_result_of(rj)

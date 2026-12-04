@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-009
-status: drafting
+status: execution_done
 feature_name: 日程 FeaturePack 扩展与 AutoCalendar 联动
 author: [Codex]
 created_at: 2026-12-04
-updated_at: 2026-12-04
+updated_at: 2026-12-05
 plan_revision: 1
 depends_on: ["TODO-008"]
-current_step: 0
+current_step: 4
 total_steps: 5
 supersedes_spec_components: []
 new_spec_components: [auto-calendar/docs/specs/calendar/work-items-panel.md]
@@ -83,13 +83,13 @@ AutoLang `.at`、`workitemsfp 0.2.0`、AutoUI（Vue + VM 双端）、SQLite、Pl
 
 执行前如宿主提供原生 TODO 工具，先登记以下任务 ID：
 
-- [ ] T-01 扩展 `work-items.fpack/1` 日程与解绑端点
+- [x] T-01 扩展 `work-items.fpack/1` 日程与解绑端点
   - owner_stage: work。修改 `auto-todo/src/back/{work_items_fp.at,db.at,api.at}`。对应 AC-01。
-- [ ] T-02 发布 `workitemsfp 0.2.0`（新增 `FpScheduleTasksPanel`）
+- [x] T-02 发布 `workitemsfp 0.2.0`（新增 `FpScheduleTasksPanel`）
   - owner_stage: work。修改 `auto-todo/src/front/components/{pac.at,package.at}` 并新增 `fp_schedule_tasks_panel.at`。对应 AC-02。
-- [ ] T-03 在 `auto-calendar` 接入 `workitemsfp 0.2.0` 与服务端代理
-  - owner_stage: work。修改 `auto-calendar/{pac.at,src/back/api.at,src/front/types.at,src/front/calendar_store.at,src/front/app.at}`。对应 AC-02、AC-03。
-- [ ] T-04 编写并执行 `verify_calendar_work_items.py` 与跨仓回归
+- [x] T-03 在 `auto-calendar` 接入 `workitemsfp 0.2.0` 与服务端代理
+  - owner_stage: work。修改 `auto-calendar/{pac.at,src/back/{work_items_proxy.at,api.at,db.at},src/front/{types.at,calendar_store.at,app.at}}`。对应 AC-02、AC-03。
+- [x] T-04 编写并执行 `verify_calendar_work_items.py` 与跨仓回归
   - owner_stage: work。对应 AC-01～03。
 - [ ] T-05 规范草案、独立复审与双仓归档
   - owner_stage: review/merge。对应 AC-04、AC-05。
