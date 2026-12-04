@@ -109,7 +109,7 @@
 
 ## 7. 工作台深化、关系编辑与入口偏好（TODO-007 SD-01）
 
-> 状态：proposed（由 TODO-007 交付，待复审晋升 `canonical`）。
+> 状态：canonical（由 [TODO-007](../../plans/archived/007-workbench-depth-relations-and-handoff.md) 交付与归档；交付提交 `11f32d1`）。
 
 - **「今天」范围**：`in_scope(it, "today", today)` 精确匹配 `status != "done" && due_date != "" && due_date <= today`。
 - **搜索与多维筛选**：路线树 / 看板 / 清单三视图共享 `search_query`（ASCII 大小写不敏感匹配 `title` / `notes` / `source_ref`）与 `filter_mode ∈ {all, open, done, blocked, overdue}`；切视图不丢筛选与选中项，路线树在启用搜索或筛选时自动穿透折叠父节点展示匹配子项。

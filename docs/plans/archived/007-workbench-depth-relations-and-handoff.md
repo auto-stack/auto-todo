@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-007
-status: execution_done
+status: archived
 feature_name: 工作台深化、关系编辑与入口偏好
 author: [Codex]
 created_at: 2026-12-04
 updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-006"]
-current_step: 3
+current_step: 4
 total_steps: 4
 supersedes_spec_components: []
 new_spec_components: []
@@ -92,12 +92,14 @@ AutoLang `.at`、AutoUI（Vue + VM 双端）、SQLite 单写者（`BEGIN IMMEDIA
   - owner_stage: work。已在 `src/front/{types.at,workbench_view.at,workbench_store.at,app.at}` 修复 `today` 范围过滤，落地搜索/筛选、父项聚合进度、依赖阻塞徽章、详情编辑、关系增删与启动偏好切换。对应 AC-02、AC-03。
 - [x] T-03 编写并执行 `verify_workbench_v2.py` 双端与回归验证
   - owner_stage: work。`verify_workbench_v2.py` 通过 API 6/6（`max=0.159s`）、Vue 6/6（`max=2.976s`）、VM 6/6（`max=1.917s`），`over-10s=0`；`verify_kanban_migration.py --api-only` 15/15、`verify_work_items_featurepack.py --api-only` 10/10 通过。对应 AC-01～03。
-- [ ] T-04 更新规范草案、独立复审与归档收口
-  - owner_stage: review/merge。更新 `docs/specs/todo/work-items.md` 为 `proposed`，提交交付后完成独立复审并晋升归档。对应 AC-04、AC-05。
+- [x] T-04 更新规范草案、独立复审与归档收口
+  - owner_stage: review/merge。`11f32d1` 复审通过，规范 `docs/specs/todo/work-items.md` §7 已晋升为 `canonical` 并归档本计划。对应 AC-04、AC-05。
 
 ## 9. 复审记录
 
-（待复审阶段填写）
+- `stage: review` · `outcome: pass` · 绑定提交：`11f32d1de6b2555e3570074fd30a5b170ceb0572`
+  - 验证证据：`verify_workbench_v2.py` API 6/6（`max=0.159s`）、Vue 6/6（`max=2.976s`）、VM 6/6（`max=1.917s`），`over-10s=0`；`verify_kanban_migration.py --api-only` 15/15（`max=0.169s`）；`verify_work_items_featurepack.py --api-only` 10/10（`max=2.046s`）。
+  - 负控核验：`invalid_priority`、`stale_revision`、`cycle_rejected`（自环/祖先环/依赖环）、`not_found`、`source_readonly`（`git:`）、`invalid_view` 均拒绝且零写入；`AUTO_TODO_INITIAL_VIEW` / `preferences.json` / 桌面 `todo.initial_view` 优先级链与 `today` 过滤缺陷修复均实测通过。
 
 ## 10. 待澄清事项
 
