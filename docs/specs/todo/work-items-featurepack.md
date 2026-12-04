@@ -1,6 +1,6 @@
 # Spec：Work Items Service 与嵌入式行动项面板（TODO-006 SD-01）
 
-> 状态：canonical（由 [TODO-006](../../plans/archived/006-work-items-featurepack.md) 交付与归档；`auto-todo` 交付 `35104d4eb2d87c05b4ac19f91f3c7e4eaaf43c2e` / 复审 `85c0a98d4aa971795b868b09d937010d62a54cd3`，`auto-notes` `cc807be0455310649fd20ee1bbd10dd47acb5cc2`）。
+> 状态：canonical（由 [TODO-006](../../plans/archived/006-work-items-featurepack.md) 建立，`auto-todo` `35104d4` / `85c0a98`、`auto-notes` `cc807be`；由 [TODO-009](../../plans/archived/009-calendar-work-items-featurepack.md) 扩展，交付 `auto-todo` `5d77e9a0beb65d43d258f291d4f723cc9be371ab`、`auto-calendar` `74e04bdd052c62ff16dea09ff51407490a856341`）。
 > 更新：2026-12-04 · 本规范补充 [work-items.md](work-items.md) 与 [kanban-migration.md](kanban-migration.md)。
 
 ## 1. 服务接口与就绪探针

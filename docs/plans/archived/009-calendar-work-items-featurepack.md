@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-009
-status: execution_done
+status: archived
 feature_name: 日程 FeaturePack 扩展与 AutoCalendar 联动
 author: [Codex]
 created_at: 2026-12-04
 updated_at: 2026-12-05
 plan_revision: 1
 depends_on: ["TODO-008"]
-current_step: 4
+current_step: 5
 total_steps: 5
 supersedes_spec_components: []
 new_spec_components: [auto-calendar/docs/specs/calendar/work-items-panel.md]
@@ -91,12 +91,20 @@ AutoLang `.at`、`workitemsfp 0.2.0`、AutoUI（Vue + VM 双端）、SQLite、Pl
   - owner_stage: work。修改 `auto-calendar/{pac.at,src/back/{work_items_proxy.at,api.at,db.at},src/front/{types.at,calendar_store.at,app.at}}`。对应 AC-02、AC-03。
 - [x] T-04 编写并执行 `verify_calendar_work_items.py` 与跨仓回归
   - owner_stage: work。对应 AC-01～03。
-- [ ] T-05 规范草案、独立复审与双仓归档
+- [x] T-05 规范草案、独立复审与双仓归档
   - owner_stage: review/merge。对应 AC-04、AC-05。
 
 ## 9. 复审记录
 
-（待复审阶段填写）
+- `stage: review` · `outcome: pass` · `date: 2026-12-05`
+- 绑定交付提交：`auto-todo` `5d77e9a0beb65d43d258f291d4f723cc9be371ab`、`auto-calendar` `74e04bdd052c62ff16dea09ff51407490a856341`。
+- 验收实测：
+  - `verify_calendar_work_items.py --api-only`：8 passed, 0 failed（`measured=6 max=0.198s over-10s=0`）。
+  - `verify_calendar_work_items.py --ui-only --profile vue`：8 passed, 0 failed（`measured=5 max=0.731s over-10s=0`）。
+  - `verify_calendar_work_items.py --ui-only --profile vm`：7 passed, 0 failed（`measured=4 max=0.817s over-10s=0`）。
+  - 跨仓回归：`verify_work_items_featurepack.py --api-only` 10 passed, 0 failed（`measured=8 max=2.034s over-10s=0`）；`auto-calendar/tests/basic/verify_basic.py --profile vue` 19/19；`auto-calendar/tests/basic/verify_recovery_identity.py --profile vue` 31/31。
+  - 注记：`auto-notes/tests/basic/verify_featurepack_service.py` 命中 `auto-notes/asset_upload` 与 `auto-lang/stdlib` `json.JsonValue.as_bool` 既存在前签名漂移（`STDASSEMBLY.SIGNATURE_DRIFT: return drift: int / bool`，属 `auto-notes` 独立问题，非 `work-items.fpack/1` 退化）；`auto-notes` ↔ `auto-todo` 联动契约已由 `verify_work_items_featurepack.py --api-only` 10/10 全绿验证。
+- 规范核验：`work-items-featurepack.md`（SD-01）与 `auto-calendar/docs/specs/calendar/work-items-panel.md`（SD-02）晋升 `canonical`。
 
 ## 10. 待澄清事项
 
