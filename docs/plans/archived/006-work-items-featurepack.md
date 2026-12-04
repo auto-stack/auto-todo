@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-006
-status: reviewed
+status: archived
 feature_name: Work Items Service 和嵌入式行动项面板
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-005"]
-current_step: 5
+current_step: 6
 total_steps: 6
 supersedes_spec_components: []
 new_spec_components: [docs/specs/todo/work-items-featurepack.md]
@@ -25,7 +25,7 @@ affects: [src/back, src/front, auto-notes/src/front, tests/basic]
 
 1. 交付版本化、可独立查询的 Work Items Service 以及构建时绑定的面板组件。
 2. AutoNotes 文档面板支持按上下文查看、创建或关联、切换完成和打开 AutoTodo。两边共用存储与 ID。
-3. Vue 和 VM 都从真实入口验收；服务授权失败、版本拒绝和 Git 条目只读有独立负控。AutoOS 正式装配及旧入口退役由 [PLAN-092](../../../auto-os/docs/plans/092-autotodo-assembly-and-kanban-retirement.md)承担。
+3. Vue 和 VM 都从真实入口验收；服务授权失败、版本拒绝和 Git 条目只读有独立负控。AutoOS 正式装配及旧入口退役由 [PLAN-092](../../../../auto-os/docs/plans/092-autotodo-assembly-and-kanban-retirement.md)承担。
 
 ## 2. 架构方案
 
@@ -35,7 +35,7 @@ affects: [src/back, src/front, auto-notes/src/front, tests/basic]
 
 ## 3. 技术栈
 
-AutoLang `.at`、AutoUI 构建期组件、现有受管服务和授权，复用已交付的 SQLite 工作项仓储。按 [FeaturePack 契约](../../../auto-os/docs/specs/communication/featurepack-v0.md)和 [按 App 授权先例](../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)取证。
+AutoLang `.at`、AutoUI 构建期组件、现有受管服务和授权，复用已交付的 SQLite 工作项仓储。按 [FeaturePack 契约](../../../../auto-os/docs/specs/communication/featurepack-v0.md)和 [按 App 授权先例](../../../../auto-os/docs/specs/communication/downloads-featurepack-hosting.md)取证。
 
 ## 4. 需求分析与背景调查
 
@@ -97,8 +97,8 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 - [x] T-05 独立复审服务和面板
   - owner_stage: review。已绑定交付基线 `auto-todo@35104d4eb2d87c05b4ac19f91f3c7e4eaaf43c2e` 与 `auto-notes@41cb5330c8c368f062241815f1152ae24483079d` 在隔离临时目录重放 10/10 负控与边界用例（缺策略全拒绝、版本拒、坏凭据与越界拒、重放/载荷冲突/过时修订、`git:` 只读拒、非回环地址 `service_address_invalid`、断线 `service_unreachable`），并逐行核对 SD-01/SD-02 与 AC-01～05 一致。对应 AC-05。
 
-- [ ] T-06 交付固定版本给 AutoOS
-  - owner_stage: merge。在两独立仓交付规范和固定提交，校验可用版本和记录，归档主计划。对应 AC-06。
+- [x] T-06 交付固定版本给 AutoOS
+  - owner_stage: merge。已将 SD-01（`docs/specs/todo/work-items-featurepack.md`）与 SD-02（`auto-notes/docs/specs/notes/work-items-panel.md`）升格 `canonical`，更新 `auto-notes/README.md`、`docs/roadmap-v0.6.md` 与 `README.md`，并归档本计划。对应 AC-06。
 
 ## 9. 复审记录
 
@@ -121,6 +121,16 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
   - baseline: `auto-todo` `main` @ `35104d4eb2d87c05b4ac19f91f3c7e4eaaf43c2e` + `auto-notes` `main` @ `41cb5330c8c368f062241815f1152ae24483079d` (clean committed code).
   - independent_replay: `review_t05_todo006.py` **10 passed, 0 failed** (`missing-policy-deny-all`, `wrong-version`, `bad-cred-and-scope`, `replay-conflict-stale`, `git-source-readonly`, `proxy-rejects-non-loopback`, `proxy-unreachable-when-down`).
   - spec_and_timing_audit: SD-01/SD-02 与源码实现一致；AC-01～05 全部满足；全量新增实测用例 `over-10s=0`。
+
+2026-12-04 · stage: merge · plan_id: TODO-006 · plan_revision: 1 · outcome: pass · checkpoints: prepared, landed, canonical_verified, archived, cleaned
+  - auto_todo_delivery_sha: `35104d4eb2d87c05b4ac19f91f3c7e4eaaf43c2e`
+  - auto_todo_review_sha: `85c0a98d4aa971795b868b09d937010d62a54cd3`
+  - auto_notes_delivery_sha: `41cb5330c8c368f062241815f1152ae24483079d`
+  - auto_notes_canonical_sha: `bda3279dfde91a260bb62cc14986f3c85adc49e8`
+  - deliverables: `workitemsfp 0.1.0`, `work-items.fpack/1`
+  - canonical_specs:
+    - `auto-todo/docs/specs/todo/work-items-featurepack.md` (`sha256: cf4bab4a856f8c5a682366f527f9d1ae835f1279004568a4b094088054ed5f19`)
+    - `auto-notes/docs/specs/notes/work-items-panel.md` (`sha256: 391c415f959cde824e675aaaf7b034807b922f22c7c486418cc7294bfe4f7be0`)
 
 ## 10. 待澄清事项
 
