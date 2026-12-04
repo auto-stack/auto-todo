@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-008
-status: execution_done
+status: archived
 feature_name: 日程安排、重复规则与近期视图
 author: [Codex]
 created_at: 2026-12-04
 updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-007"]
-current_step: 3
+current_step: 4
 total_steps: 4
 supersedes_spec_components: []
 new_spec_components: [docs/specs/todo/schedule-recurrence.md]
@@ -87,12 +87,14 @@ AutoLang `.at`、AutoUI（Vue + VM 双端）、SQLite 单写者（`BEGIN IMMEDIA
   - owner_stage: work。已在 `src/front/{types.at,workbench_view.at,workbench_store.at,app.at}` 完成。对应 AC-03。
 - [x] T-03 编写并执行 `verify_schedule_recurrence.py` 与全量回归
   - owner_stage: work。`verify_schedule_recurrence.py` 通过 API 5/5（`max=0.372s`）、Vue 4/4（`max=1.536s`）、VM 4/4（`max=1.456s`），`over-10s=0`。对应 AC-01～03。
-- [ ] T-04 撰写规范、独立复审与归档
-  - owner_stage: review/merge。输出 `docs/specs/todo/schedule-recurrence.md` 并完成复审归档。对应 AC-04、AC-05。
+- [x] T-04 撰写规范、独立复审与归档
+  - owner_stage: review/merge。`0e6595b` 复审通过，规范 `docs/specs/todo/schedule-recurrence.md` 已晋升为 `canonical` 并归档本计划。对应 AC-04、AC-05。
 
 ## 9. 复审记录
 
-（待复审阶段填写）
+- `stage: review` · `outcome: pass` · 绑定提交：`0e6595b9d291c80b7e8300bc268a85c4f94860cc`
+  - 验证证据：`verify_schedule_recurrence.py` API 5/5（`max=0.372s`）、Vue 4/4（`max=1.536s`）、VM 4/4（`max=1.456s`），`over-10s=0`；`verify_workbench_v2.py --api-only` 6/6（`max=0.205s`）；`verify_kanban_migration.py --api-only` 15/15（`max=0.126s`）；`verify_work_items_featurepack.py --api-only` 10/10（`max=2.068s`）。
+  - 边界与负控：闰年/平年月末夹紧（`2024-01-31→2024-02-29`、`2026-01-31→2026-02-28`）、`done→todo→done` 幂等不重复生成、无截止日期重复拒写（`recurrence_requires_due`）、`invalid_recurrence`/`invalid_date`/`stale_revision` 均实测通过。
 
 ## 10. 待澄清事项
 

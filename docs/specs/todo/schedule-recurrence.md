@@ -1,6 +1,6 @@
 # Spec：日程安排、重复规则与近期视图（TODO-008 SD-01）
 
-> 状态：proposed（由 TODO-008 交付，待复审晋升 `canonical`）。
+> 状态：canonical（由 [TODO-008](../../plans/archived/008-schedule-recurrence-and-upcoming.md) 交付与归档；交付提交 `0e6595b`）。
 > 本规范补充 [work-items.md](work-items.md)。
 
 ## 1. 增量存储与自动升级

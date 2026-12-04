@@ -22,7 +22,7 @@
 | 顺序 | 计划与交付 | 开始条件 | 完成条件 |
 |---|---|---|---|
 | 5 | [TODO-007](plans/archived/007-workbench-depth-relations-and-handoff.md) · 工作台深化、关系编辑与入口偏好 | `archived` | 已交付（`11f32d1`）：修复 `today` 过滤；三视图搜索/筛选/聚合/阻塞；详情备注/优先级/防环上级/关系增删；`initial_view` 偏好；双端全绿。 |
-| 6 | [TODO-008](plans/008-schedule-recurrence-and-upcoming.md) · 日程安排、重复规则与近期视图 | TODO-007 已归档 | `schema_v=2` 增量支持 `daily/weekly/monthly` 重复与幂等原子滚转；新增区间查询与改期端点；工作台新增「近期 7 天」范围与重复规则编辑；双端及闰年/月末边界全绿。 |
+| 6 | [TODO-008](plans/archived/008-schedule-recurrence-and-upcoming.md) · 日程安排、重复规则与近期视图 | `archived` | 已交付（`0e6595b`）：`schema_v=2` 增量重复与幂等滚转、月末夹紧、区间查询/改期端点、「近期 7 天」与重复编辑，双端全绿。 |
 | 7 | [TODO-009](plans/009-calendar-work-items-featurepack.md) · 日程 FeaturePack 与 AutoCalendar 联动 | TODO-008 已归档 | `work-items.fpack/1` 增量支持 `query-schedule`/`schedule-create`/`reschedule`/`unlink`；发布 `workitemsfp 0.2.0`；AutoCalendar 集成每日行动项面板并与 AutoTodo 双向回读；AutoNotes 零回归。 |
 | 8 | [AutoOS PLAN-094](../../auto-os/docs/plans/094-autotodo-phase2-hosting-and-calendar-assembly.md) · Phase 2 受管托管与日历装配 | TODO-007～009 已归档 | 重编 `work-items-service.exe`；策略签发与 `apps.manifest` 接入 `016-calendar`；推进 `auto-todo` 与 `auto-calendar` 子模块；系统装配校验与健康门全绿。 |
 
