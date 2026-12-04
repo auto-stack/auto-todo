@@ -1,13 +1,13 @@
 ---
 plan_id: TODO-006
-status: execution_done
+status: reviewed
 feature_name: Work Items Service 和嵌入式行动项面板
 author: [Codex]
 created_at: 2026-12-02
 updated_at: 2026-12-04
 plan_revision: 1
 depends_on: ["TODO-005"]
-current_step: 4
+current_step: 5
 total_steps: 6
 supersedes_spec_components: []
 new_spec_components: [docs/specs/todo/work-items-featurepack.md]
@@ -94,8 +94,8 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
 - [x] T-04 完成真实双宿主回归
   - owner_stage: work。已完成 `verify_work_items_featurepack.py`（API 10/0、Vue 11/0、VM 10/0）与受影响回归（`verify_basic.py --api-only` 73/0、`verify_kanban_migration.py --api-only` 15/0、`auto-notes` `verify_featurepack_service.py` 67/0），全部 `over-10s=0`；已起草 SD-01（`docs/specs/todo/work-items-featurepack.md`）与 SD-02（`auto-notes/docs/specs/notes/work-items-panel.md`）。
 
-- [ ] T-05 独立复审服务和面板
-  - owner_stage: review。复核实际调用者身份、重放及服务就绪，与两仓修订和拟落地规范绑定。对应 AC-05。
+- [x] T-05 独立复审服务和面板
+  - owner_stage: review。已绑定交付基线 `auto-todo@35104d4eb2d87c05b4ac19f91f3c7e4eaaf43c2e` 与 `auto-notes@41cb5330c8c368f062241815f1152ae24483079d` 在隔离临时目录重放 10/10 负控与边界用例（缺策略全拒绝、版本拒、坏凭据与越界拒、重放/载荷冲突/过时修订、`git:` 只读拒、非回环地址 `service_address_invalid`、断线 `service_unreachable`），并逐行核对 SD-01/SD-02 与 AC-01～05 一致。对应 AC-05。
 
 - [ ] T-06 交付固定版本给 AutoOS
   - owner_stage: merge。在两独立仓交付规范和固定提交，校验可用版本和记录，归档主计划。对应 AC-06。
@@ -115,6 +115,12 @@ work 开始时，在宿主提供原生 TODO 工具的情况下登记以下任务
     5. `python -u tests/basic/verify_kanban_migration.py --api-only`: **15 passed, 0 failed** (`measured=14, max=0.141s, over-10s=0`)
     6. `auto-notes/tests/basic/verify_featurepack_service.py`: **PASS=67, FAIL=0, SKIP=0**
   - specs_drafted: `docs/specs/todo/work-items-featurepack.md` (SD-01, `proposed`), `auto-notes/docs/specs/notes/work-items-panel.md` (SD-02, `proposed`).
+
+2026-12-04 · stage: review · review_scope: final · plan_id: TODO-006 · plan_revision: 1 · outcome: pass · next: T-06 canonical promotion and archive
+  - limitation: single-session independent artifact replay (no separate reviewer session available).
+  - baseline: `auto-todo` `main` @ `35104d4eb2d87c05b4ac19f91f3c7e4eaaf43c2e` + `auto-notes` `main` @ `41cb5330c8c368f062241815f1152ae24483079d` (clean committed code).
+  - independent_replay: `review_t05_todo006.py` **10 passed, 0 failed** (`missing-policy-deny-all`, `wrong-version`, `bad-cred-and-scope`, `replay-conflict-stale`, `git-source-readonly`, `proxy-rejects-non-loopback`, `proxy-unreachable-when-down`).
+  - spec_and_timing_audit: SD-01/SD-02 与源码实现一致；AC-01～05 全部满足；全量新增实测用例 `over-10s=0`。
 
 ## 10. 待澄清事项
 
