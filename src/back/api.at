@@ -7,6 +7,8 @@
 // TODO-004 起：同一份 SQLite 存储承载工作项（kind/状态/父项/日期/关系），
 // /api/todos 只是 kind='action' 的兼容视图。
 
+use db
+
 // ═══════════════════════════════════════════════════════════
 // Types (shared between frontend and backend)
 // ═══════════════════════════════════════════════════════════
@@ -262,8 +264,6 @@ pub type SourceDocResult = {
 // ═══════════════════════════════════════════════════════════
 // Compatibility endpoints (/api/todos)
 // ═══════════════════════════════════════════════════════════
-
-use db
 
 /// List all todos
 /// GET /api/todos
