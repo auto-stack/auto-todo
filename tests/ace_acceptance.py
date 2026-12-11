@@ -120,9 +120,9 @@ class AutoTodoAceAcceptanceTest(unittest.TestCase):
             proc1, ev1 = run_ace_todo(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:OpenCreator,"
-                    "80:type:0:20:Ship ACE Todo,"
-                    "110:clickmsg:0:CreateNew"
+                    "50:await-click:0:OpenCreator,"
+                    "80:await-type:0:NewTitle:Ship ACE Todo,"
+                    "110:await-click:0:CreateNew"
                 ),
                 hold_ms=10000,
             )
@@ -150,10 +150,10 @@ class AutoTodoAceAcceptanceTest(unittest.TestCase):
             proc2, ev2 = run_ace_todo(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:SelectItem,"
-                    "80:type:0:10:Ship,"
-                    "110:clickmsg:0:SetView,"
-                    "140:clickmsg:0:OpenEdit"
+                    "50:await-click:0:SelectItem,"
+                    "80:await-type:0:SetSearch:Ship,"
+                    "110:await-click:0:SetView,"
+                    "140:await-click:0:OpenEdit"
                 ),
                 hold_ms=13000,
                 instances=2,
@@ -176,9 +176,9 @@ class AutoTodoAceAcceptanceTest(unittest.TestCase):
             proc3, ev3 = run_ace_todo(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:SelectItem,"
-                    "80:clickmsg:0:AskDelete,"
-                    "110:clickmsg:0:DeleteSelected"
+                    "50:await-click:0:SelectItem,"
+                    "80:await-click:0:AskDelete,"
+                    "110:await-click:0:DeleteSelected"
                 ),
                 hold_ms=12000,
             )
@@ -204,9 +204,9 @@ class AutoTodoAceAcceptanceTest(unittest.TestCase):
             proc1, ev1 = run_ace_todo(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:OpenCreator,"
-                    "80:type:0:20:Keep Todo,"
-                    "110:clickmsg:0:CreateNew"
+                    "50:await-click:0:OpenCreator,"
+                    "80:await-type:0:NewTitle:Keep Todo,"
+                    "110:await-click:0:CreateNew"
                 ),
                 hold_ms=11000,
             )
@@ -225,8 +225,8 @@ class AutoTodoAceAcceptanceTest(unittest.TestCase):
             proc1b, ev1b = run_ace_todo(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:OpenCreator,"
-                    "80:clickmsg:0:CreateNew"
+                    "50:await-click:0:OpenCreator,"
+                    "80:await-click:0:CreateNew"
                 ),
                 hold_ms=10000,
             )
@@ -245,9 +245,9 @@ class AutoTodoAceAcceptanceTest(unittest.TestCase):
             proc2, ev2 = run_ace_todo(
                 data_dir,
                 script=(
-                    "50:clickmsg:0:OpenCreator,"
-                    "80:type:0:20:Faulted Write,"
-                    "110:clickmsg:0:CreateNew"
+                    "50:await-click:0:OpenCreator,"
+                    "80:await-type:0:NewTitle:Faulted Write,"
+                    "110:await-click:0:CreateNew"
                 ),
                 hold_ms=10000,
                 fault="write_fail",
