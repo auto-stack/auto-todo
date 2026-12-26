@@ -1,0 +1,11 @@
+[package]
+name = "auto-todo"
+version = "2.1.0"
+edition = "2021"
+description = "Self-contained portable launcher for AutoTodo Pro v2.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+codegen-units = 1

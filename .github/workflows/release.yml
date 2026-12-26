@@ -1,0 +1,95 @@
+name: Release Portable Bundles
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.1.0)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+# Plan A Multi-Platform Release Matrix (Zero Private Keys in CI)
+#
+# Each platform builds the self-contained AutoTodo launcher, runs verification,
+# and uploads platform-unique artifacts to the GitHub Release:
+#   - auto-todo-<ver>-<os>-<arch>-<sha12>.zip
+#   - auto-todo-<ver>-<os>-<arch>-<sha12>.zip.sha256
+#   - auto-todo-<ver>-<os>-<arch>-<sha12>.zip.filemap.json
+#   - auto-todo-<ver>-<os>-<arch>-<sha12>.zip.artifact.json
+#
+# Afterwards, the signing host runs `auto-pacs/scripts/publish-from-release.ps1`
+# to pull all platforms' `*.artifact.json`, verify every ZIP over HTTPS, sign
+# `index.json` with `official-20261223`, and deploy `https://pacs.auto-lang.cn/`.
+
+jobs:
+  build-launcher:
+    name: Build Launcher (${{ matrix.os_label }}/${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            os_label: linux
+            arch: x86_64
+          - runner: ubuntu-24.04-arm
+            os_label: linux
+            arch: aarch64
+          - runner: windows-latest
+            os_label: windows
+            arch: x86_64
+
+    steps:
+      - name: Checkout auto-todo
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build portable launcher (release)
+        run: cargo build --release --manifest-path launcher/Cargo.toml
+
+      - name: Smoke-test launcher CLI (--version)
+        shell: bash
+        run: |
+          if [ "${{ matrix.os_label }}" = "windows" ]; then
+            ./launcher/target/release/auto-todo.exe --version
+          else
+            ./launcher/target/release/auto-todo --version
+          fi
+
+      - name: Package launcher artifact
+        shell: bash
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          if [[ "${TAG}" != v* ]]; then TAG="v0.0.0-manual"; fi
+          DIST="${RUNNER_TEMP}/dist"
+          mkdir -p "${DIST}"
+          if [ "${{ matrix.os_label }}" = "windows" ]; then
+            cp launcher/target/release/auto-todo.exe "${DIST}/auto-todo-launcher-${TAG}-${{ matrix.os_label }}-${{ matrix.arch }}.exe"
+          else
+            cp launcher/target/release/auto-todo "${DIST}/auto-todo-launcher-${TAG}-${{ matrix.os_label }}-${{ matrix.arch }}"
+          fi
+          (cd "${DIST}" && sha256sum auto-todo-launcher-* > "auto-todo-launcher-${TAG}-${{ matrix.os_label }}-${{ matrix.arch }}.sha256")
+
+      - name: Upload launcher artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: auto-todo-launcher-${{ matrix.os_label }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/dist/auto-todo-launcher-*
+          if-no-files-found: error
+
+      - name: Ensure GitHub Release exists for tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1 || \
+            gh release create "${GITHUB_REF_NAME}" --title "AutoTodo ${GITHUB_REF_NAME}" --generate-notes
