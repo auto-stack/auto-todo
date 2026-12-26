@@ -208,7 +208,11 @@ function main() {
       const frozen = spawnSync(pnpmCmd, ["install", "--frozen-lockfile"], { stdio: "inherit", ...pnpmOpts });
       if (frozen.status !== 0) {
         process.stdout.write("[build-inputs] frozen-lockfile install failed; retrying with pnpm install...\n");
-        run(pnpmCmd, ["install"], pnpmOpts);
+        const plain = spawnSync(pnpmCmd, ["install"], { stdio: "inherit", ...pnpmOpts });
+        if (plain.status !== 0) {
+          process.stdout.write("[build-inputs] pnpm install failed; retrying with npmmirror registry...\n");
+          run(pnpmCmd, ["install", "--prefer-offline", "--no-frozen-lockfile", "--registry=https://registry.npmmirror.com"], pnpmOpts);
+        }
       }
     }
     run(pnpmCmd, ["exec", "vite", "build"], pnpmOpts);
@@ -219,6 +223,7 @@ function main() {
   }
 
   // 4. Rust backend (release)
+  let backend = null;
   if (!values["skip-backend"]) {
     process.stdout.write("[build-inputs] 4/4 building release Rust backend...\n");
     if (!existsSync(join(rustWsDir, "Cargo.toml"))) {
@@ -228,19 +233,29 @@ function main() {
       cwd: repoRoot,
       env: buildEnv,
     });
-  }
-
-  const localReleaseDir = join(rustWsDir, "target", "release");
-  const effectiveReleaseDir = join(effectiveTargetDir, "release");
-  let backend = findBackendInDir(effectiveReleaseDir) || findBackendInDir(localReleaseDir);
-  if (!backend) {
-    throw new Error(`cannot find built auto-todo-*-back${exeExt} in ${effectiveReleaseDir} or ${localReleaseDir}`);
-  }
-  if (resolve(dirname(backend.path)) !== resolve(localReleaseDir)) {
-    mkdirSync(localReleaseDir, { recursive: true });
-    const dst = join(localReleaseDir, backend.name);
-    cpSync(backend.path, dst);
-    backend = { name: backend.name, path: dst };
+    const localReleaseDir = join(rustWsDir, "target", "release");
+    const effectiveReleaseDir = join(effectiveTargetDir, "release");
+    const envTargetReleaseDir = buildEnv.CARGO_TARGET_DIR
+      ? join(resolve(buildEnv.CARGO_TARGET_DIR), "release")
+      : null;
+    backend =
+      (envTargetReleaseDir ? findBackendInDir(envTargetReleaseDir) : null) ||
+      findBackendInDir(effectiveReleaseDir) ||
+      findBackendInDir(localReleaseDir);
+    if (!backend) {
+      const searched = [envTargetReleaseDir, effectiveReleaseDir, localReleaseDir].filter(Boolean).join(", ");
+      throw new Error(`cannot find built auto-todo-*-back${exeExt} in ${searched}`);
+    }
+    if (resolve(dirname(backend.path)) !== resolve(localReleaseDir)) {
+      mkdirSync(localReleaseDir, { recursive: true });
+      const dst = join(localReleaseDir, backend.name);
+      cpSync(backend.path, dst);
+      backend = { name: backend.name, path: dst };
+    }
+  } else {
+    const localReleaseDir = join(rustWsDir, "target", "release");
+    const effectiveReleaseDir = join(effectiveTargetDir, "release");
+    backend = findBackendInDir(effectiveReleaseDir) || findBackendInDir(localReleaseDir);
   }
 
   process.stdout.write(
@@ -249,7 +264,7 @@ function main() {
         ok: true,
         autostack_root: autostackRoot,
         launcher: launcherBin,
-        backend: backend.path,
+        backend: backend ? backend.path : null,
         web_dist: webDistDir,
         elapsed_ms: Date.now() - startMs,
       },
