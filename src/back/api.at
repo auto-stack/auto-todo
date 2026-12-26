@@ -213,6 +213,39 @@ pub type SavedViewResult = {
     entry: SavedView
 }
 
+/// 回收站软删除项（v2.1）
+pub type TrashItem = {
+    id: int
+    orig_id: int
+    kind: str
+    title: str
+    status: str
+    due_date: str
+    priority: str
+    project_id: str
+    tags: str
+    estimate_min: int
+    actual_min: int
+    notes: str
+    deleted_at: str
+}
+
+pub type TrashListResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    items: []TrashItem
+}
+
+pub type TemplateApplyResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    template_id: str
+    projects_created: int
+    items_created: int
+}
+
 /// 工作项全量读取：today 由服务端给出（前端不持时钟），next_id 供诊断。
 pub type ItemsResult = {
     ok: bool
@@ -917,4 +950,34 @@ pub fn create_saved_view(name str, scope str, filter_mode str, project_id str, s
 #[api(method = "DELETE", path = "/api/saved-views/:id")]
 pub fn delete_saved_view(id str) MutationResult {
     return db.delete_saved_view(id)
+}
+
+
+// ═══════════════════════════════════════════════════════════
+// v2.1 Commercial GA：回收站（软删除/恢复/清空）与场景模板
+// ═══════════════════════════════════════════════════════════
+
+#[api(method = "GET", path = "/api/trash")]
+pub fn list_trash() TrashListResult {
+    return db.list_trash()
+}
+
+#[api(method = "POST", path = "/api/trash/:tid/restore")]
+pub fn restore_trash(tid int) ItemResult {
+    return db.restore_trash(tid)
+}
+
+#[api(method = "DELETE", path = "/api/trash/:tid")]
+pub fn purge_trash(tid int) MutationResult {
+    return db.purge_trash(tid)
+}
+
+#[api(method = "DELETE", path = "/api/trash")]
+pub fn empty_trash() MutationResult {
+    return db.empty_trash()
+}
+
+#[api(method = "POST", path = "/api/templates/apply")]
+pub fn apply_template(template_id str) TemplateApplyResult {
+    return db.apply_template(template_id)
 }

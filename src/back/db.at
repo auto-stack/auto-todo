@@ -13,6 +13,7 @@ use api: HealthStatus, FpReceiptInfo, FpWorkItemsResult, PreferencesResult
 use api: TodoProject, ProjectsResult, ProjectResult, ChecklistStep, ChecklistsResult, ChecklistResult
 use api: WorkbenchPreferences, ExportResult, ImportJsonResult, SysCalEvent, SysCalResult
 use api: BatchResult, RemindersResult, SavedView, SavedViewsResult, SavedViewResult
+use api: TrashItem, TrashListResult, TemplateApplyResult
 use repository
 use kanban_migrate
 use git_plans
@@ -1035,4 +1036,79 @@ pub fn create_saved_view(name str, scope str, filter_mode str, project_id str, s
 pub fn delete_saved_view(id str) MutationResult {
     var js str = repository.repo_saved_view_delete(id)
     return mutation_of(js)
+}
+
+
+// ═══════════════════════════════════════════════════════════
+// v2.1 Commercial GA：回收站与一键场景模板
+// ═══════════════════════════════════════════════════════════
+
+fn trash_item_of(js str) TrashItem {
+    var it = json.parse(js)
+    var t TrashItem = TrashItem {
+        id: json.as_int(json.get(it, "id")),
+        orig_id: json.as_int(json.get(it, "orig_id")),
+        kind: json.as_string(json.get(it, "kind")),
+        title: json.as_string(json.get(it, "title")),
+        status: json.as_string(json.get(it, "status")),
+        due_date: json.as_string(json.get(it, "due_date")),
+        priority: json.as_string(json.get(it, "priority")),
+        project_id: json.as_string(json.get(it, "project_id")),
+        tags: json.as_string(json.get(it, "tags")),
+        estimate_min: json.as_int(json.get(it, "estimate_min")),
+        actual_min: json.as_int(json.get(it, "actual_min")),
+        notes: json.as_string(json.get(it, "notes")),
+        deleted_at: json.as_string(json.get(it, "deleted_at")),
+    }
+    return t
+}
+
+pub fn list_trash() TrashListResult {
+    var js str = repository.repo_trash_list()
+    var it = json.parse(js)
+    var items []TrashItem = []
+    var arr = json.get(it, "items")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var eljs str = json.encode(json.get_at(arr, i))
+        items.push(trash_item_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r TrashListResult = TrashListResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        items: items,
+    }
+    return r
+}
+
+pub fn restore_trash(tid int) ItemResult {
+    var js str = repository.repo_trash_restore(tid)
+    return item_result_of(js)
+}
+
+pub fn purge_trash(tid int) MutationResult {
+    var js str = repository.repo_trash_purge(tid)
+    return mutation_of(js)
+}
+
+pub fn empty_trash() MutationResult {
+    var js str = repository.repo_trash_empty()
+    return mutation_of(js)
+}
+
+pub fn apply_template(template_id str) TemplateApplyResult {
+    var js str = repository.repo_apply_template(template_id)
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r TemplateApplyResult = TemplateApplyResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        template_id: json.as_string(json.get(it, "template_id")),
+        projects_created: json.as_int(json.get(it, "projects_created")),
+        items_created: json.as_int(json.get(it, "items_created")),
+    }
+    return r
 }

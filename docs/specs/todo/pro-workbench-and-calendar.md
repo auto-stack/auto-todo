@@ -1,7 +1,7 @@
 # Spec：AutoTodo Pro 专业工作台与系统级日历集成（TODO-010）
 
-> 状态：active（已实施并通过 API / 跨应用 `calendar.fpack/1` / Vue 生产构建 / ACE 原生桌面全量验收）。
-> 更新：2026-12-25 · 关联设计：[03-autotodo-pro-workbench-and-system-calendar.md](../../design/03-autotodo-pro-workbench-and-system-calendar.md) · 参照规范：[work-items.md](work-items.md)、[work-items-featurepack.md](work-items-featurepack.md)、[calendar-component-and-featurepack.md](../../../../auto-os/apps/auto-calendar/docs/specs/calendar/calendar-component-and-featurepack.md)。
+> 状态：active（已实施并通过 API / 跨应用 `calendar.fpack/1` / Vue 生产构建 / ACE 原生桌面全量验收，v2.1 Commercial GA 已就绪）。
+> 更新：2026-12-26 · 关联设计：[03-autotodo-pro-workbench-and-system-calendar.md](../../design/03-autotodo-pro-workbench-and-system-calendar.md) · 参照规范：[work-items.md](work-items.md)、[work-items-featurepack.md](work-items-featurepack.md)、[calendar-component-and-featurepack.md](../../../../auto-os/apps/auto-calendar/docs/specs/calendar/calendar-component-and-featurepack.md)。
 
 ---
 
@@ -83,9 +83,27 @@
 
 ---
 
-## 7. 验收矩阵
+## 7. v2.1 Commercial GA 增量契约
 
-- `python3 tests/verify_pro_workbench_api.py -v`：5/5（项目/Pro 项/工作日重复、子检查清单级联、偏好与导出导入、跨进程实时 `auto-todo ↔ auto-calendar` `calendar.fpack/1` 联动、Phase 4 批量/专注工时/提醒队列/已保存视图）
-- `AUTO_UI_TOOL_BIN=... python3 tests/ace_acceptance.py -v`：6/6（CRUD/隔离/重启持久化、空值与故障保护、v1 老库升级、VM 引擎拒止、Pro 项目+检查清单+深色主题持久化、Phase 4 智能录入+专注工时+已保存视图持久化）
-- `auto-ui-tool gen-vue` + `pnpm exec vite build`：Vue 生产构建 0 错误 + 真实浏览器全 6 视图与暗色/Solarized 主题实测通过
+1. **软删除回收站与一键撤销恢复**：
+   - 新增白名单表 `trash_items`（保持 `schema_v = "2"` 与 `work_items` 契约 100% 兼容）：删除原生工作项（含单项删除与批量删除）时原子备份至 `trash_items` 后移除；
+   - 新增 REST 端点：`GET /api/trash`、`POST /api/trash/:tid/restore`、`DELETE /api/trash/:tid`、`DELETE /api/trash`；
+   - 前端左栏新增「回收站」导航与计数徽章、专属回收站管理画布（恢复 / 彻底删除 / 清空回收站），删除后顶部 Toast 自动提供「撤销恢复」按钮。
+2. **原生实时番茄专注倒计时**：
+   - 根组件注册 AutoUI 原生声明式定时器 `timer { FocusTick (every_ms: 1000, when: .focus_active) }`；
+   - 顶栏专注胶囊实时跳秒显示 `MM:SS`，支持 `25m`/`45m`/`15m` 预设启动、`暂停`/`继续`、`记入` 与倒计时归零自动落账至 `actual_min`。
+3. **空库一键场景模板（零自动注入）**：
+   - 新库首启仍严格保持为空；当原生工作项数为 0 时中央画布自动展示 3 套专业模板卡（`personal_gtd` / `software_release` / `quarterly_okr`），设置抽屉亦支持随时调用；
+   - 新增 REST 端点：`POST /api/templates/apply`（原子创建项目、层级工作项、子检查清单与依赖关系）。
+4. **键盘效率与多行内容编辑**：
+   - 根容器声明 `onkeydown.ctrl.k: .ToggleCmdPalette` 与 `onkeydown.escape: .CloseOverlays`，命令面板内置快捷键与斜杠指令提示；
+   - 详情编辑器的备注框与设置抽屉的 JSON 快照导入框升级为多行 `<textarea>`。
+
+---
+
+## 8. 验收矩阵
+
+- `python3 tests/verify_pro_workbench_api.py -v`：6/6（项目/Pro 项/工作日重复、子检查清单级联、偏好与导出导入、跨进程实时 `auto-todo ↔ auto-calendar` `calendar.fpack/1` 联动、Phase 4 批量/专注工时/提醒队列/已保存视图、v2.1 回收站恢复/清理/清空与 3 套场景模板）
+- `AUTO_UI_TOOL_BIN=... python3 tests/ace_acceptance.py -v`：7/7（CRUD/隔离/重启持久化、空值与故障保护、v1 老库升级、VM 引擎拒止、Pro 项目+检查清单+深色主题持久化、Phase 4 智能录入+专注工时+已保存视图持久化、v2.1 场景模板导入+删除+撤销恢复持久化）
+- `auto-ui-tool gen-vue` + `pnpm exec vite build`：Vue 生产构建 0 错误 + 真实浏览器全 6 视图、实时番茄倒计时、回收站与撤销恢复、多行备注、暗色/Solarized 主题实测通过
 - `audit_autoui.py`：`dep themes: 1/1`、`stylekit: 1/1`、`dead_recipes: 0`、`zombie_dark_ifs: 0`、`view_class_fields: 0`

@@ -4,9 +4,9 @@
 // items / links / projects / checklists 与选中项；切视图只换渲染面，不丢筛选与选中。
 // 系统日历（calendar.fpack/1）通过服务端 fail-closed 代理同步，离线不影响本地任务工作台。
 
-use back.api: list_items, create_item, create_scheduled_item, create_pro_item, update_item, update_item_details, update_item_schedule, update_item_planning, move_item, delete_item, list_links, create_link, delete_link, list_boards, create_board_card, update_board_card, get_git_board, get_git_source, get_preferences, set_preferences, get_workbench_prefs, set_workbench_prefs, list_projects, create_project, update_project, delete_project, list_checklists, add_checklist, update_checklist, delete_checklist, export_markdown, export_json, import_json, sys_cal_range, sys_cal_quick_create, batch_items, log_focus, set_reminder, due_reminders, list_saved_views, create_saved_view, delete_saved_view, WorkItem, ItemLink, BoardSummary, GitCard, GitNode, GitLink, GitDiag, PreferencesResult, WorkbenchPreferences, ItemsResult, LinksResult, BoardsResult, ItemResult, LinkResult, MutationResult, GitBoardResult, SourceDocResult, TodoProject, ProjectsResult, ProjectResult, ChecklistStep, ChecklistsResult, ChecklistResult, ExportResult, ImportJsonResult, SysCalEvent, SysCalResult, BatchResult, RemindersResult, SavedView, SavedViewsResult, SavedViewResult
+use back.api: list_items, create_item, create_scheduled_item, create_pro_item, update_item, update_item_details, update_item_schedule, update_item_planning, move_item, delete_item, list_links, create_link, delete_link, list_boards, create_board_card, update_board_card, get_git_board, get_git_source, get_preferences, set_preferences, get_workbench_prefs, set_workbench_prefs, list_projects, create_project, update_project, delete_project, list_checklists, add_checklist, update_checklist, delete_checklist, export_markdown, export_json, import_json, sys_cal_range, sys_cal_quick_create, batch_items, log_focus, set_reminder, due_reminders, list_saved_views, create_saved_view, delete_saved_view, list_trash, restore_trash, purge_trash, empty_trash, apply_template, WorkItem, ItemLink, BoardSummary, GitCard, GitNode, GitLink, GitDiag, PreferencesResult, WorkbenchPreferences, ItemsResult, LinksResult, BoardsResult, ItemResult, LinkResult, MutationResult, GitBoardResult, SourceDocResult, TodoProject, ProjectsResult, ProjectResult, ChecklistStep, ChecklistsResult, ChecklistResult, ExportResult, ImportJsonResult, SysCalEvent, SysCalResult, BatchResult, RemindersResult, SavedView, SavedViewsResult, SavedViewResult, TrashItem, TrashListResult, TemplateApplyResult
 use workbench_view: build_tree, build_board, build_list, build_overview_tasks, build_project_cards, build_manual_board, build_git_tree, git_dep_label, archive_outcome_label, link_label, in_scope, parent_of, title_of, path_of, child_count, kind_label, status_label, rollup_label, blocked_badge, recurrence_label, estimate_label, project_name_of, project_color_of, checklist_summary_for, checklists_for_item, add_days_ymd_f, link_rows_for, link_candidates_for, parent_candidates_for, stat_count
-use schedule_util: sc_str_to_packed, sc_packed_to_str, sc_add_days_str, sc_add_months_year, sc_add_months_month, sc_weekdays_short, sc_weekdays_long, build_mini_cal_cells, build_month_cal_cells, build_day_agenda_rows, build_day_task_rows, build_timeline_headers, timeline_today_line_style, build_timeline_rows, parse_smart_capture, build_reminder_rows, build_cmd_matches, calc_effort_est_total, calc_effort_act_total, fmt_minutes_label, ids_csv_of, int_list_contains, mark_list_checked, mark_tree_checked, sort_list_rows, checklist_pct_style, count_by_priority, count_by_status_all, pct_width_style, project_desc_of, project_pct_of, sum_cal_month_tasks, sum_cal_month_events
+use schedule_util: sc_str_to_packed, sc_packed_to_str, sc_add_days_str, sc_add_months_year, sc_add_months_month, sc_weekdays_short, sc_weekdays_long, build_mini_cal_cells, build_month_cal_cells, build_day_agenda_rows, build_day_task_rows, build_timeline_headers, timeline_today_line_style, build_timeline_rows, parse_smart_capture, build_reminder_rows, build_cmd_matches, calc_effort_est_total, calc_effort_act_total, fmt_minutes_label, ids_csv_of, int_list_contains, mark_list_checked, mark_tree_checked, sort_list_rows, checklist_pct_style, count_by_priority, count_by_status_all, pct_width_style, project_desc_of, project_pct_of, sum_cal_month_tasks, sum_cal_month_events, fmt_countdown_mmss
 use types: TreeRow, BoardRow, ListRow, LinkDisplayRow, GitTreeRow, ProjectCardRow, OverviewTaskRow, CalGridCell, DayTaskRow, TimelineRow, MiniCalCellRow, AgendaEventRow, SmartParsedTask, ReminderRow, CmdItemMatch
 
 fn wb_view_label(v str) str {
@@ -308,6 +308,16 @@ store WorkbenchStore {
         var col_add_title str = ""
         var list_done_open bool = true
         var rail_cal_open bool = true
+
+        // ── v2.1 Commercial GA: Live Pomodoro Clock, Trash/Undo, Onboarding Templates
+        var focus_secs_left int = 0
+        var focus_paused bool = false
+        var focus_display str = "25:00"
+        var trash_items []TrashItem = []
+        var n_trash int = 0
+        var trash_open bool = false
+        var undo_trash_id int = 0
+        var undo_title str = ""
     }
 
     msg {
@@ -347,7 +357,10 @@ store WorkbenchStore {
         OpenEditProject, CancelEditProject, EditProjName(str), EditProjColor(str), EditProjDesc(str), CommitEditProject, DeleteActiveProject,
         CmdExampleFill(str),
         OpenColAdd(str), CancelColAdd, ColAddTitle(str), CommitColAdd,
-        ToggleListDone, ToggleRailCal, DuplicateSelected
+        ToggleListDone, ToggleRailCal, DuplicateSelected,
+        FocusTick, FocusTogglePause,
+        OpenTrash, CloseTrash, RestoreTrashItem(int), UndoLastDelete, PurgeTrashItem(int), EmptyTrash,
+        ApplyTemplate(str), CloseOverlays
     }
 
     on {
@@ -406,6 +419,11 @@ store WorkbenchStore {
             var svr SavedViewsResult = list_saved_views().wait
             if svr.ok {
                 .saved_views = svr.views
+            }
+            var trr TrashListResult = list_trash().wait
+            if trr.ok {
+                .trash_items = trr.items
+                .n_trash = trr.items.len()
             }
             // Hydrate calendar date from server today
             var t_pk int = sc_str_to_packed(.today)
@@ -590,6 +608,7 @@ store WorkbenchStore {
         }
 
         .SetView(v) -> {
+            .trash_open = false
             .view_mode = v
             .view_label = wb_view_label(v)
             .tree_rows = build_tree(.items, .links, .projects, .checklists, .expanded, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
@@ -645,6 +664,7 @@ store WorkbenchStore {
         }
 
         .SetScope(s) -> {
+            .trash_open = false
             .active_board_id = ""
             .active_board_kind = ""
             .active_board_title = ""
@@ -713,6 +733,7 @@ store WorkbenchStore {
         }
 
         .SelectProject(pid) -> {
+            .trash_open = false
             .active_board_id = ""
             .active_board_kind = ""
             .active_board_title = ""
@@ -1239,6 +1260,15 @@ store WorkbenchStore {
                     var all_dn int = stat_count(.items, .links, .today, "done")
                     .completion_pct = if all_nat > 0 { (all_dn * 100) / all_nat } else { 0 }
                     .completion_style = f"width: ${.completion_pct}%"
+                    .stat_p0 = count_by_priority(.items, .active_project_id, "P0")
+                    .stat_p1 = count_by_priority(.items, .active_project_id, "P1")
+                    .stat_p2 = count_by_priority(.items, .active_project_id, "P2")
+                    .stat_p3 = count_by_priority(.items, .active_project_id, "P3")
+                    .stat_todo_all = count_by_status_all(.items, .active_project_id, "todo")
+                    .stat_review_all = count_by_status_all(.items, .active_project_id, "review")
+                    .stat_done_all = count_by_status_all(.items, .active_project_id, "done")
+                    .total_est_label = fmt_minutes_label(calc_effort_est_total(.items))
+                    .total_act_label = fmt_minutes_label(calc_effort_act_total(.items))
                     .tree_rows = build_tree(.items, .links, .projects, .checklists, .expanded, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
                     .board_rows = build_board(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
                     .n_todo = 0
@@ -1951,12 +1981,23 @@ store WorkbenchStore {
         .CancelDelete -> { .confirm_delete = false }
         .DeleteSelected -> {
             if .selected_id > 0 {
+                var del_title str = .sel_title
                 var r MutationResult = delete_item(.selected_id).wait
                 if r.ok {
                     .confirm_delete = false
                     .selected_id = 0
                     .sel_empty = true
                     .action_err = ""
+                    var trr TrashListResult = list_trash().wait
+                    if trr.ok {
+                        .trash_items = trr.items
+                        .n_trash = trr.items.len()
+                        if trr.items.len() > 0 {
+                            .undo_trash_id = trr.items[0].id
+                            .undo_title = del_title
+                            .info_toast = f"已移入回收站：${del_title}"
+                        }
+                    }
                     var rr ItemsResult = list_items().wait
                     if rr.ok { .items = rr.items; .today = rr.today }
                     var llr LinksResult = list_links().wait
@@ -1975,6 +2016,15 @@ store WorkbenchStore {
                     var all_dn int = stat_count(.items, .links, .today, "done")
                     .completion_pct = if all_nat > 0 { (all_dn * 100) / all_nat } else { 0 }
                     .completion_style = f"width: ${.completion_pct}%"
+                    .stat_p0 = count_by_priority(.items, .active_project_id, "P0")
+                    .stat_p1 = count_by_priority(.items, .active_project_id, "P1")
+                    .stat_p2 = count_by_priority(.items, .active_project_id, "P2")
+                    .stat_p3 = count_by_priority(.items, .active_project_id, "P3")
+                    .stat_todo_all = count_by_status_all(.items, .active_project_id, "todo")
+                    .stat_review_all = count_by_status_all(.items, .active_project_id, "review")
+                    .stat_done_all = count_by_status_all(.items, .active_project_id, "done")
+                    .total_est_label = fmt_minutes_label(calc_effort_est_total(.items))
+                    .total_act_label = fmt_minutes_label(calc_effort_act_total(.items))
                     .tree_rows = build_tree(.items, .links, .projects, .checklists, .expanded, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
                     .board_rows = build_board(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
                     .n_todo = 0
@@ -2070,10 +2120,15 @@ store WorkbenchStore {
 
         .OpenItemSource -> { .sel_source_open = .sel_source_open == false }
         .DismissErr -> { .action_err = "" }
-        .DismissToast -> { .info_toast = "" }
+        .DismissToast -> {
+            .info_toast = ""
+            .undo_trash_id = 0
+            .undo_title = ""
+        }
 
         // ── Native Manual & Git Read-Only Plan Boards (TODO-005)
         .SelectBoard(bid, bkind, btitle) -> {
+            .trash_open = false
             .active_board_id = bid
             .active_board_kind = bkind
             .active_board_title = btitle
@@ -2516,6 +2571,15 @@ store WorkbenchStore {
                     var all_dn int = stat_count(.items, .links, .today, "done")
                     .completion_pct = if all_nat > 0 { (all_dn * 100) / all_nat } else { 0 }
                     .completion_style = f"width: ${.completion_pct}%"
+                    .stat_p0 = count_by_priority(.items, .active_project_id, "P0")
+                    .stat_p1 = count_by_priority(.items, .active_project_id, "P1")
+                    .stat_p2 = count_by_priority(.items, .active_project_id, "P2")
+                    .stat_p3 = count_by_priority(.items, .active_project_id, "P3")
+                    .stat_todo_all = count_by_status_all(.items, .active_project_id, "todo")
+                    .stat_review_all = count_by_status_all(.items, .active_project_id, "review")
+                    .stat_done_all = count_by_status_all(.items, .active_project_id, "done")
+                    .total_est_label = fmt_minutes_label(calc_effort_est_total(.items))
+                    .total_act_label = fmt_minutes_label(calc_effort_act_total(.items))
                     .tree_rows = build_tree(.items, .links, .projects, .checklists, .expanded, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
                     .board_rows = build_board(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
                     .list_rows = build_list(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
@@ -2546,6 +2610,18 @@ store WorkbenchStore {
                     .n_reminders = .reminder_rows.len()
                     .total_est_label = fmt_minutes_label(calc_effort_est_total(.items))
                     .total_act_label = fmt_minutes_label(calc_effort_act_total(.items))
+                    if act == "delete" {
+                        var trr TrashListResult = list_trash().wait
+                        if trr.ok {
+                            .trash_items = trr.items
+                            .n_trash = trr.items.len()
+                            if trr.items.len() > 0 {
+                                .undo_trash_id = trr.items[0].id
+                                .undo_title = trr.items[0].title
+                            }
+                        }
+                        .info_toast = f"已批量移入回收站 ${br.affected} 项（可随时恢复）"
+                    }
                 } else {
                     .action_err = br.err_code
                 }
@@ -2557,13 +2633,55 @@ store WorkbenchStore {
             if id > 0 {
                 .focus_item_id = id
                 .focus_target_min = mins
+                .focus_secs_left = mins * 60
+                .focus_paused = false
+                .focus_display = fmt_countdown_mmss(.focus_secs_left)
                 .focus_running = true
                 .focus_item_title = title_of(.items, id)
-                .info_toast = f"已开启 ${mins} 分钟专注：${.focus_item_title}"
+                .info_toast = f"🍅 已启动 ${mins} 分钟专注倒计时：${.focus_item_title}"
+            }
+        }
+        .FocusTogglePause -> {
+            if .focus_running {
+                .focus_paused = .focus_paused == false
+            }
+        }
+        .FocusTick -> {
+            if .focus_running && .focus_paused == false {
+                if .focus_secs_left > 1 {
+                    .focus_secs_left = .focus_secs_left - 1
+                    .focus_display = fmt_countdown_mmss(.focus_secs_left)
+                } else {
+                    .focus_secs_left = 0
+                    .focus_display = "00:00"
+                    var fid int = .focus_item_id
+                    var fmins int = .focus_target_min
+                    var ftitle str = .focus_item_title
+                    .focus_running = false
+                    .focus_paused = false
+                    .focus_item_id = 0
+                    .focus_item_title = ""
+                    if fid > 0 && fmins > 0 {
+                        var r ItemResult = log_focus(fid, fmins).wait
+                        if r.ok {
+                            .info_toast = f"🍅 专注完成！已自动为「${ftitle}」记入 ${fmins}m 实际工时"
+                            var rr ItemsResult = list_items().wait
+                            if rr.ok { .items = rr.items; .today = rr.today }
+                            .total_act_label = fmt_minutes_label(calc_effort_act_total(.items))
+                            if .selected_id == fid {
+                                .sel_actual_min = r.item.actual_min
+                                .sel_actual_label = fmt_minutes_label(r.item.actual_min)
+                            }
+                        }
+                    }
+                }
             }
         }
         .FocusStop -> {
             .focus_running = false
+            .focus_paused = false
+            .focus_secs_left = 0
+            .focus_display = "25:00"
             .focus_item_id = 0
             .focus_item_title = ""
         }
@@ -2574,6 +2692,9 @@ store WorkbenchStore {
                     .action_err = ""
                     .info_toast = f"已记入 ${.focus_target_min}m 实际专注工时（累计 ${fmt_minutes_label(r.item.actual_min)}）"
                     .focus_running = false
+                    .focus_paused = false
+                    .focus_secs_left = 0
+                    .focus_display = "25:00"
                     .focus_item_id = 0
                     .focus_item_title = ""
                     var rr ItemsResult = list_items().wait
@@ -3025,6 +3146,271 @@ store WorkbenchStore {
                     .action_err = r.err_code
                 }
             }
+        }
+
+        // ── v2.1 Commercial GA: Trash Bin, Undo Restore, Scenario Templates, Esc Close
+        .OpenTrash -> {
+            .trash_open = true
+            .active_board_id = ""
+            .active_board_kind = ""
+            .scope_label = "回收站"
+            var trr TrashListResult = list_trash().wait
+            if trr.ok {
+                .trash_items = trr.items
+                .n_trash = trr.items.len()
+            }
+        }
+        .CloseTrash -> {
+            .trash_open = false
+            .scope_label = wb_scope_label(.scope)
+        }
+        .RestoreTrashItem(tid) -> {
+            var r ItemResult = restore_trash(tid).wait
+            if r.ok {
+                .action_err = ""
+                .undo_trash_id = 0
+                .undo_title = ""
+                .info_toast = f"已从回收站恢复：${r.item.title}"
+                var trr TrashListResult = list_trash().wait
+                if trr.ok {
+                    .trash_items = trr.items
+                    .n_trash = trr.items.len()
+                }
+                var rr ItemsResult = list_items().wait
+                if rr.ok { .items = rr.items; .today = rr.today }
+                .n_total = .items.len()
+                .n_inbox = stat_count(.items, .links, .today, "inbox")
+                .n_today = stat_count(.items, .links, .today, "today")
+                .n_upcoming = stat_count(.items, .links, .today, "upcoming")
+                .n_high_pri = stat_count(.items, .links, .today, "high_priority")
+                .n_overdue = stat_count(.items, .links, .today, "overdue")
+                .n_blocked = stat_count(.items, .links, .today, "blocked")
+                .n_doing_all = stat_count(.items, .links, .today, "doing")
+                var all_nat int = stat_count(.items, .links, .today, "total")
+                var all_dn int = stat_count(.items, .links, .today, "done")
+                .completion_pct = if all_nat > 0 { (all_dn * 100) / all_nat } else { 0 }
+                .completion_style = f"width: ${.completion_pct}%"
+                .stat_p0 = count_by_priority(.items, .active_project_id, "P0")
+                .stat_p1 = count_by_priority(.items, .active_project_id, "P1")
+                .stat_p2 = count_by_priority(.items, .active_project_id, "P2")
+                .stat_p3 = count_by_priority(.items, .active_project_id, "P3")
+                .stat_todo_all = count_by_status_all(.items, .active_project_id, "todo")
+                .stat_review_all = count_by_status_all(.items, .active_project_id, "review")
+                .stat_done_all = count_by_status_all(.items, .active_project_id, "done")
+                .total_est_label = fmt_minutes_label(calc_effort_est_total(.items))
+                .total_act_label = fmt_minutes_label(calc_effort_act_total(.items))
+                .cal_mini_cells = build_mini_cal_cells(.cal_year, .cal_month, .today, .cal_selected_date, .week_start, .items, .sys_cal_events)
+                .cal_month_cells = build_month_cal_cells(.cal_year, .cal_month, .today, .cal_selected_date, .week_start, .items, .sys_cal_events, .cal_show_tasks, .cal_show_events, .active_project_id)
+                .cal_month_task_total = sum_cal_month_tasks(.cal_month_cells)
+                .cal_day_tasks = build_day_task_rows(.cal_selected_date, .today, .items, .projects, .active_project_id)
+                .tree_rows = build_tree(.items, .links, .projects, .checklists, .expanded, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
+                .board_rows = build_board(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
+                .n_todo = 0
+                .n_doing = 0
+                .n_review = 0
+                .n_done = 0
+                for b in .board_rows {
+                    if b.col == "todo" { .n_todo = .n_todo + 1 }
+                    else if b.col == "doing" { .n_doing = .n_doing + 1 }
+                    else if b.col == "review" { .n_review = .n_review + 1 }
+                    else { .n_done = .n_done + 1 }
+                }
+                .n_next = .n_todo + .n_doing + .n_review
+                .list_rows = sort_list_rows(build_list(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode), .list_sort)
+                .n_overdue_list = 0
+                .n_list_next = 0
+                for lr in .list_rows {
+                    if lr.group == "overdue" { .n_overdue_list = .n_overdue_list + 1 }
+                    else if lr.group == "next" { .n_list_next = .n_list_next + 1 }
+                }
+                .overview_rows = build_overview_tasks(.items, .links, .projects, .checklists, .today, .active_project_id, .selected_id)
+                .project_cards = build_project_cards(.projects, .items, .links, .active_project_id)
+                .timeline_rows = build_timeline_rows(.items, .links, .projects, .active_project_id, .today, .selected_id, .timeline_anchor, .timeline_span)
+                .reminder_rows = build_reminder_rows(.items, .projects, .today)
+                .n_reminders = .reminder_rows.len()
+            } else {
+                .action_err = r.err_code
+            }
+        }
+        .UndoLastDelete -> {
+            if .undo_trash_id > 0 {
+                var tid int = .undo_trash_id
+                var r ItemResult = restore_trash(tid).wait
+                if r.ok {
+                    .undo_trash_id = 0
+                    .undo_title = ""
+                    .info_toast = f"已撤销删除：${r.item.title}"
+                    var trr TrashListResult = list_trash().wait
+                    if trr.ok {
+                        .trash_items = trr.items
+                        .n_trash = trr.items.len()
+                    }
+                    var rr ItemsResult = list_items().wait
+                    if rr.ok { .items = rr.items; .today = rr.today }
+                    .n_total = .items.len()
+                    .n_inbox = stat_count(.items, .links, .today, "inbox")
+                    .n_today = stat_count(.items, .links, .today, "today")
+                    .n_upcoming = stat_count(.items, .links, .today, "upcoming")
+                    .n_high_pri = stat_count(.items, .links, .today, "high_priority")
+                    .n_overdue = stat_count(.items, .links, .today, "overdue")
+                    .n_blocked = stat_count(.items, .links, .today, "blocked")
+                    .n_doing_all = stat_count(.items, .links, .today, "doing")
+                    var all_nat int = stat_count(.items, .links, .today, "total")
+                    var all_dn int = stat_count(.items, .links, .today, "done")
+                    .completion_pct = if all_nat > 0 { (all_dn * 100) / all_nat } else { 0 }
+                    .completion_style = f"width: ${.completion_pct}%"
+                    .stat_p0 = count_by_priority(.items, .active_project_id, "P0")
+                    .stat_p1 = count_by_priority(.items, .active_project_id, "P1")
+                    .stat_p2 = count_by_priority(.items, .active_project_id, "P2")
+                    .stat_p3 = count_by_priority(.items, .active_project_id, "P3")
+                    .stat_todo_all = count_by_status_all(.items, .active_project_id, "todo")
+                    .stat_review_all = count_by_status_all(.items, .active_project_id, "review")
+                    .stat_done_all = count_by_status_all(.items, .active_project_id, "done")
+                    .total_est_label = fmt_minutes_label(calc_effort_est_total(.items))
+                    .total_act_label = fmt_minutes_label(calc_effort_act_total(.items))
+                    .cal_mini_cells = build_mini_cal_cells(.cal_year, .cal_month, .today, .cal_selected_date, .week_start, .items, .sys_cal_events)
+                    .cal_month_cells = build_month_cal_cells(.cal_year, .cal_month, .today, .cal_selected_date, .week_start, .items, .sys_cal_events, .cal_show_tasks, .cal_show_events, .active_project_id)
+                    .cal_month_task_total = sum_cal_month_tasks(.cal_month_cells)
+                    .cal_day_tasks = build_day_task_rows(.cal_selected_date, .today, .items, .projects, .active_project_id)
+                    .timeline_rows = build_timeline_rows(.items, .links, .projects, .active_project_id, .today, .selected_id, .timeline_anchor, .timeline_span)
+                    .reminder_rows = build_reminder_rows(.items, .projects, .today)
+                    .n_reminders = .reminder_rows.len()
+                    .tree_rows = build_tree(.items, .links, .projects, .checklists, .expanded, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
+                    .board_rows = build_board(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
+                    .n_todo = 0
+                    .n_doing = 0
+                    .n_review = 0
+                    .n_done = 0
+                    for b in .board_rows {
+                        if b.col == "todo" { .n_todo = .n_todo + 1 }
+                        else if b.col == "doing" { .n_doing = .n_doing + 1 }
+                        else if b.col == "review" { .n_review = .n_review + 1 }
+                        else { .n_done = .n_done + 1 }
+                    }
+                    .n_next = .n_todo + .n_doing + .n_review
+                    .list_rows = sort_list_rows(build_list(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode), .list_sort)
+                    .n_overdue_list = 0
+                    .n_list_next = 0
+                    for lr in .list_rows {
+                        if lr.group == "overdue" { .n_overdue_list = .n_overdue_list + 1 }
+                        else if lr.group == "next" { .n_list_next = .n_list_next + 1 }
+                    }
+                    .overview_rows = build_overview_tasks(.items, .links, .projects, .checklists, .today, .active_project_id, .selected_id)
+                    .project_cards = build_project_cards(.projects, .items, .links, .active_project_id)
+                } else {
+                    .action_err = r.err_code
+                }
+            }
+        }
+        .PurgeTrashItem(tid) -> {
+            var r MutationResult = purge_trash(tid).wait
+            if r.ok {
+                var trr TrashListResult = list_trash().wait
+                if trr.ok {
+                    .trash_items = trr.items
+                    .n_trash = trr.items.len()
+                }
+                .info_toast = "已彻底删除该记录"
+            } else {
+                .action_err = r.err_code
+            }
+        }
+        .EmptyTrash -> {
+            var r MutationResult = empty_trash().wait
+            if r.ok {
+                .trash_items = []
+                .n_trash = 0
+                .undo_trash_id = 0
+                .undo_title = ""
+                .info_toast = "已清空回收站"
+            } else {
+                .action_err = r.err_code
+            }
+        }
+        .ApplyTemplate(tid) -> {
+            var r TemplateApplyResult = apply_template(tid).wait
+            if r.ok {
+                .action_err = ""
+                .trash_open = false
+                .settings_open = false
+                .info_toast = f"已导入场景模板：新建 ${r.projects_created} 个项目、${r.items_created} 个工作项"
+                var rr ItemsResult = list_items().wait
+                if rr.ok { .items = rr.items; .today = rr.today }
+                var llr LinksResult = list_links().wait
+                if llr.ok { .links = llr.links }
+                var pr ProjectsResult = list_projects().wait
+                if pr.ok { .projects = pr.projects }
+                var clr ChecklistsResult = list_checklists().wait
+                if clr.ok { .checklists = clr.checklists }
+                var init_exp []int = []
+                for it in .items {
+                    if child_count(.items, it.id) > 0 {
+                        init_exp.push(it.id)
+                    }
+                }
+                .expanded = init_exp
+                .n_total = .items.len()
+                .n_inbox = stat_count(.items, .links, .today, "inbox")
+                .n_today = stat_count(.items, .links, .today, "today")
+                .n_upcoming = stat_count(.items, .links, .today, "upcoming")
+                .n_high_pri = stat_count(.items, .links, .today, "high_priority")
+                .n_overdue = stat_count(.items, .links, .today, "overdue")
+                .n_blocked = stat_count(.items, .links, .today, "blocked")
+                .n_doing_all = stat_count(.items, .links, .today, "doing")
+                var all_nat int = stat_count(.items, .links, .today, "total")
+                var all_dn int = stat_count(.items, .links, .today, "done")
+                .completion_pct = if all_nat > 0 { (all_dn * 100) / all_nat } else { 0 }
+                .completion_style = f"width: ${.completion_pct}%"
+                .stat_p0 = count_by_priority(.items, .active_project_id, "P0")
+                .stat_p1 = count_by_priority(.items, .active_project_id, "P1")
+                .stat_p2 = count_by_priority(.items, .active_project_id, "P2")
+                .stat_p3 = count_by_priority(.items, .active_project_id, "P3")
+                .stat_todo_all = count_by_status_all(.items, .active_project_id, "todo")
+                .stat_review_all = count_by_status_all(.items, .active_project_id, "review")
+                .stat_done_all = count_by_status_all(.items, .active_project_id, "done")
+                .tree_rows = build_tree(.items, .links, .projects, .checklists, .expanded, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
+                .board_rows = build_board(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode)
+                .n_todo = 0
+                .n_doing = 0
+                .n_review = 0
+                .n_done = 0
+                for b in .board_rows {
+                    if b.col == "todo" { .n_todo = .n_todo + 1 }
+                    else if b.col == "doing" { .n_doing = .n_doing + 1 }
+                    else if b.col == "review" { .n_review = .n_review + 1 }
+                    else { .n_done = .n_done + 1 }
+                }
+                .n_next = .n_todo + .n_doing + .n_review
+                .list_rows = sort_list_rows(build_list(.items, .links, .projects, .checklists, .scope, .active_project_id, .today, .selected_id, .search_query, .filter_mode), .list_sort)
+                .n_overdue_list = 0
+                .n_list_next = 0
+                for lr in .list_rows {
+                    if lr.group == "overdue" { .n_overdue_list = .n_overdue_list + 1 }
+                    else if lr.group == "next" { .n_list_next = .n_list_next + 1 }
+                }
+                .overview_rows = build_overview_tasks(.items, .links, .projects, .checklists, .today, .active_project_id, .selected_id)
+                .project_cards = build_project_cards(.projects, .items, .links, .active_project_id)
+                .cal_mini_cells = build_mini_cal_cells(.cal_year, .cal_month, .today, .cal_selected_date, .week_start, .items, .sys_cal_events)
+                .cal_month_cells = build_month_cal_cells(.cal_year, .cal_month, .today, .cal_selected_date, .week_start, .items, .sys_cal_events, .cal_show_tasks, .cal_show_events, .active_project_id)
+                .cal_month_task_total = sum_cal_month_tasks(.cal_month_cells)
+                .cal_month_event_total = sum_cal_month_events(.cal_month_cells)
+                .cal_day_tasks = build_day_task_rows(.cal_selected_date, .today, .items, .projects, .active_project_id)
+                .timeline_rows = build_timeline_rows(.items, .links, .projects, .active_project_id, .today, .selected_id, .timeline_anchor, .timeline_span)
+                .reminder_rows = build_reminder_rows(.items, .projects, .today)
+                .n_reminders = .reminder_rows.len()
+                .total_est_label = fmt_minutes_label(calc_effort_est_total(.items))
+                .total_act_label = fmt_minutes_label(calc_effort_act_total(.items))
+            } else {
+                .action_err = r.err_code
+            }
+        }
+        .CloseOverlays -> {
+            .cmd_open = false
+            .reminders_open = false
+            .creator_open = false
+            .settings_open = false
+            .edit_open = false
+            .col_add_status = ""
         }
     }
 }

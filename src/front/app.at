@@ -32,6 +32,8 @@ style icon_btn = "h-8 w-8 p-0 shrink-0 border-0 rounded-lg bg-transparent text-m
 style danger_btn = "h-7 w-auto shrink-0 border-0 bg-transparent px-2 items-center justify-center rounded-md text-xs text-destructive hover:bg-destructive/10 transition-colors"
 style danger_solid = "h-8 w-auto shrink-0 border-0 px-3 items-center justify-center rounded-lg text-xs font-medium bg-destructive text-destructive-foreground hover:bg-destructive/90 transition-colors"
 style field_input = "w-full h-8 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary"
+style field_textarea = "w-full h-24 rounded-lg border border-border bg-background p-2.5 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary"
+style template_card = "flex-1 min-w-[180px] p-3.5 rounded-xl border border-border bg-background hover:border-primary/50 gap-1.5 transition-colors"
 style section_lbl = "text-[11px] font-semibold text-muted-foreground uppercase tracking-wider"
 style section_lbl_pad = "text-[11px] font-semibold text-muted-foreground uppercase tracking-wider px-2 pb-1"
 style section_lbl_pt = "text-[11px] font-semibold text-muted-foreground uppercase tracking-wider pt-1"
@@ -156,14 +158,20 @@ widget App {
         OpenEditProject, CancelEditProject, EditProjName(str), EditProjColor(str), EditProjDesc(str), CommitEditProject, DeleteActiveProject,
         CmdExampleFill(str),
         OpenColAdd(str), CancelColAdd, ColAddTitle(str), CommitColAdd,
-        ToggleListDone, ToggleRailCal, DuplicateSelected
+        ToggleListDone, ToggleRailCal, DuplicateSelected,
+        FocusTick, FocusTogglePause,
+        OpenTrash, CloseTrash, RestoreTrashItem(int), UndoLastDelete, PurgeTrashItem(int), EmptyTrash,
+        ApplyTemplate(str), CloseOverlays
     }
+
+    timer { FocusTick (every_ms: 1000, when: .focus_active) }
 
     // Root App theme state (preserves PLAN-056 host SetTheme writeback & <html class="dark"> sync)
     model {
         var theme_name str = "Auto"
         var dark_mode bool = false
         var accent_color str = "indigo"
+        var focus_active bool = false
     }
 
     design {
@@ -172,7 +180,7 @@ widget App {
     }
 
     view {
-        col {
+        col (onkeydown.ctrl.k: .ToggleCmdPalette, onkeydown.escape: .CloseOverlays) {
             style: "w-full h-screen overflow-hidden bg-background text-foreground"
 
             // Brand Accent Top Ribbon (reflects Settings accent_color live)
@@ -201,7 +209,7 @@ widget App {
                         icon (name: "layers", size: 20, style: "text-indigo-500 shrink-0")
                     }
                     text "AutoTodo" { style: "text-base font-bold text-foreground tracking-tight" }
-                    text "v2.0" { style: badge_primary }
+                    text "v2.1" { style: badge_primary }
                 }
 
                 // Center: 6-View Segmented Switcher
@@ -261,7 +269,18 @@ widget App {
                     if .store.focus_running {
                         row {
                             style: focus_pill
-                            text f"🍅 ${.store.focus_target_min}m · ${.store.focus_item_title}" { style: "text-xs font-semibold text-rose-600 max-w-[140px] truncate" }
+                            text f"🍅 ${.store.focus_display}" { style: "text-xs font-bold text-rose-600 tabular-nums shrink-0" }
+                            text .store.focus_item_title { style: "text-xs font-medium text-rose-600 max-w-[96px] truncate" }
+                            button {
+                                onclick: .FocusTogglePause
+                                variant: "ghost"
+                                style: ghost_btn
+                                if .store.focus_paused {
+                                    text "继续" { style: "text-xs font-medium" }
+                                } else {
+                                    text "暂停" { style: "text-xs font-medium" }
+                                }
+                            }
                             button "记入" { onclick: .FocusCompleteLog
                                 variant: "ghost"
                                 style: ghost_btn }
@@ -271,7 +290,7 @@ widget App {
                         }
                     }
                     if .store.active_board_kind == "" {
-                        button "⌘K 智能录入" {
+                        button "⌘K" {
                             onclick: .ToggleCmdPalette
                             variant: "ghost"
                             style: if .store.cmd_open { chip_on } else { secondary_btn }
@@ -280,8 +299,8 @@ widget App {
                     input {
                         value: .store.search_query
                         oninput: .SetSearch
-                        placeholder: "搜索工作项、项目、标签…"
-                        style: "w-44 h-8 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary"
+                        placeholder: "搜索工作项、标签…"
+                        style: "w-36 h-8 rounded-lg border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary"
                     }
                     if .store.active_board_kind == "" {
                         button "+ 新建" {
@@ -371,6 +390,10 @@ widget App {
                         button "示例：明天 P0 #核心 1h" { onclick: .CmdExampleFill("明天 P0 #核心 1h 完成版本评审")
                             variant: "ghost"
                             style: chip_on }
+                    }
+                    row {
+                        style: "w-full items-center gap-3 flex-wrap"
+                        text "快捷键提示：Ctrl+K 呼出命令面板 · Esc 关闭当前浮层 · 斜杠指令 /dark /light /board /calendar /timeline /overview" { style: caption_text }
                     }
                     if .store.cmd_matches.len() > 0 {
                         row {
@@ -465,12 +488,21 @@ widget App {
             }
             if .store.info_toast != "" {
                 row {
-                    style: "w-full shrink-0 items-center justify-between px-4 py-1.5 bg-primary/10 border-b border-primary/20"
+                    style: "w-full shrink-0 items-center justify-between gap-2 px-4 py-1.5 bg-primary/10 border-b border-primary/20"
                     text .store.info_toast { style: "text-xs font-medium text-primary" }
-                    button "×" {
-                        onclick: .DismissToast
-                        variant: "ghost"
-                        style: ghost_btn
+                    row {
+                        style: "w-auto items-center gap-1.5 shrink-0"
+                        if .store.undo_trash_id > 0 {
+                            button "撤销恢复" {
+                                onclick: .UndoLastDelete
+                                style: primary_btn
+                            }
+                        }
+                        button "×" {
+                            onclick: .DismissToast
+                            variant: "ghost"
+                            style: ghost_btn
+                        }
                     }
                 }
             }
@@ -495,7 +527,7 @@ widget App {
                         button {
                             onclick: .SetScope("inbox")
                             variant: "ghost"
-                            style: if .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "inbox" { nav_on } else { nav_off }
+                            style: if .store.trash_open == false && .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "inbox" { nav_on } else { nav_off }
                             row {
                                 style: "w-auto items-center gap-2"
                                 icon (name: "inbox", size: 15)
@@ -506,7 +538,7 @@ widget App {
                         button {
                             onclick: .SetScope("today")
                             variant: "ghost"
-                            style: if .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "today" { nav_on } else { nav_off }
+                            style: if .store.trash_open == false && .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "today" { nav_on } else { nav_off }
                             row {
                                 style: "w-auto items-center gap-2"
                                 icon (name: "calendar", size: 15)
@@ -517,7 +549,7 @@ widget App {
                         button {
                             onclick: .SetScope("upcoming")
                             variant: "ghost"
-                            style: if .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "upcoming" { nav_on } else { nav_off }
+                            style: if .store.trash_open == false && .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "upcoming" { nav_on } else { nav_off }
                             row {
                                 style: "w-auto items-center gap-2"
                                 icon (name: "calendar-days", size: 15)
@@ -528,7 +560,7 @@ widget App {
                         button {
                             onclick: .SetScope("all")
                             variant: "ghost"
-                            style: if .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "all" { nav_on } else { nav_off }
+                            style: if .store.trash_open == false && .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "all" { nav_on } else { nav_off }
                             row {
                                 style: "w-auto items-center gap-2"
                                 icon (name: "folder", size: 15)
@@ -539,7 +571,7 @@ widget App {
                         button {
                             onclick: .SetScope("high_priority")
                             variant: "ghost"
-                            style: if .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "high_priority" { nav_on } else { nav_off }
+                            style: if .store.trash_open == false && .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "high_priority" { nav_on } else { nav_off }
                             row {
                                 style: "w-auto items-center gap-2"
                                 icon (name: "flag", size: 15)
@@ -550,13 +582,24 @@ widget App {
                         button {
                             onclick: .SetScope("completed")
                             variant: "ghost"
-                            style: if .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "completed" { nav_on } else { nav_off }
+                            style: if .store.trash_open == false && .store.active_board_id == "" && .store.active_project_id == "" && .store.scope == "completed" { nav_on } else { nav_off }
                             row {
                                 style: "w-auto items-center gap-2"
                                 icon (name: "check-square", size: 15)
                                 text "已完成" { style: "text-xs" }
                             }
                             text f"${.store.n_done}" { style: caption_text }
+                        }
+                        button {
+                            onclick: .OpenTrash
+                            variant: "ghost"
+                            style: if .store.trash_open { nav_on } else { nav_off }
+                            row {
+                                style: "w-auto items-center gap-2"
+                                icon (name: "trash-2", size: 15)
+                                text "回收站" { style: "text-xs" }
+                            }
+                            text f"${.store.n_trash}" { style: caption_text }
                         }
                     }
 
@@ -791,7 +834,7 @@ widget App {
                                 text "原生手动板" { style: badge_primary }
                             }
                         }
-                        if .store.active_board_kind == "" {
+                        if .store.trash_open == false && .store.active_board_kind == "" {
                             row {
                                 style: "w-auto items-center gap-1.5 flex-wrap"
                                 button "全部" { onclick: .SetFilter("all")
@@ -1050,9 +1093,134 @@ widget App {
                     }
 
                     // ═══════════════════════════════════════════════════════
+                    // v2.1 Trash Bin View (回收站)
+                    // ═══════════════════════════════════════════════════════
+                    if .store.trash_open {
+                        col {
+                            style: panel_card_fill
+                            row {
+                                style: row_between_wrap
+                                col {
+                                    style: "gap-0.5"
+                                    text f"回收站（${.store.n_trash}）" { style: "text-base font-bold text-foreground" }
+                                    text "删除的工作项会安全暂存在此，支持一键无损恢复或彻底清理" { style: caption_text }
+                                }
+                                row {
+                                    style: "w-auto items-center gap-2"
+                                    if .store.n_trash > 0 {
+                                        button "清空回收站" {
+                                            onclick: .EmptyTrash
+                                            style: danger_solid
+                                        }
+                                    }
+                                    button "返回工作台" {
+                                        onclick: .CloseTrash
+                                        variant: "ghost"
+                                        style: secondary_btn
+                                    }
+                                }
+                            }
+                            if .store.trash_items.len() == 0 {
+                                text "回收站为空，暂无已删除工作项" { style: empty_state_lg }
+                            } else {
+                                col {
+                                    style: "w-full flex-1 min-h-0 gap-2 overflow-y-auto"
+                                    for ti in .store.trash_items {
+                                        row {
+                                            key: ti.id
+                                            style: "w-full items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl border border-border bg-background hover:border-primary/40 transition-colors"
+                                            col {
+                                                style: "flex-1 min-w-0 gap-0.5"
+                                                row {
+                                                    style: "items-center gap-2 flex-wrap"
+                                                    text ti.title { style: "text-sm font-medium text-foreground truncate" }
+                                                    if ti.priority == "P0" { text "P0" { style: pri_p0 } }
+                                                    if ti.priority == "P1" { text "P1" { style: pri_p1 } }
+                                                    if ti.priority == "P2" { text "P2" { style: pri_p2 } }
+                                                    if ti.tags != "" { text ti.tags { style: badge_primary } }
+                                                }
+                                                row {
+                                                    style: "items-center gap-2"
+                                                    text f"原编号 #${ti.orig_id}" { style: caption_text }
+                                                    if ti.due_date != "" { text f"截止 ${ti.due_date}" { style: caption_text } }
+                                                    text f"删除于 ${ti.deleted_at}" { style: caption_text }
+                                                }
+                                            }
+                                            row {
+                                                style: "w-auto items-center gap-1.5 shrink-0"
+                                                button "恢复" {
+                                                    onclick: .RestoreTrashItem(ti.id)
+                                                    style: primary_btn
+                                                }
+                                                button "彻底删除" {
+                                                    onclick: .PurgeTrashItem(ti.id)
+                                                    variant: "ghost"
+                                                    style: danger_btn
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── v2.1 Onboarding Scenario Templates (shown when DB is completely empty)
+                    if .store.trash_open == false && .store.n_total == 0 && .store.active_board_kind == "" {
+                        col {
+                            style: panel_card
+                            row {
+                                style: row_between_wrap
+                                col {
+                                    style: "gap-0.5"
+                                    text "欢迎使用 AutoTodo v2.1 · 选择场景模板快速体验" { style: "text-sm font-bold text-foreground" }
+                                    text "新工作区默认保持纯净为空。你可以点击右上角「+ 新建」从零开始，或一键导入专业模板：" { style: caption_text }
+                                }
+                                button "+ 新建首条任务" {
+                                    onclick: .OpenCreator("action")
+                                    style: primary_btn
+                                }
+                            }
+                            row {
+                                style: "w-full items-stretch gap-3 flex-wrap"
+                                col {
+                                    style: template_card
+                                    text "⚡ 个人 GTD 与习惯" { style: "text-xs font-bold text-foreground" }
+                                    text "包含晨间规划、周复盘与深度阅读习惯（1 项目 · 3 任务 · 含检查清单与重复规则）" { style: caption_text }
+                                    button "一键启用 GTD 模板" {
+                                        onclick: .ApplyTemplate("personal_gtd")
+                                        variant: "ghost"
+                                        style: secondary_btn
+                                    }
+                                }
+                                col {
+                                    style: template_card
+                                    text "🚀 软件版本发布路线" { style: "text-xs font-bold text-foreground" }
+                                    text "覆盖 Milestone → 架构评审 → 核心开发 → 自动化回归与发布（含依赖链与甘特排期）" { style: caption_text }
+                                    button "一键启用发布模板" {
+                                        onclick: .ApplyTemplate("software_release")
+                                        variant: "ghost"
+                                        style: secondary_btn
+                                    }
+                                }
+                                col {
+                                    style: template_card
+                                    text "🎯 季度 OKR 目标拆解" { style: "text-xs font-bold text-foreground" }
+                                    text "以季度总目标统领 3 项关键结果（KR），适配路线树与进度汇总视角" { style: caption_text }
+                                    button "一键启用 OKR 模板" {
+                                        onclick: .ApplyTemplate("quarterly_okr")
+                                        variant: "ghost"
+                                        style: secondary_btn
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ═══════════════════════════════════════════════════════
                     // Native Multi-View Canvas (6 Views)
                     // ═══════════════════════════════════════════════════════
-                    if .store.active_board_kind == "" {
+                    if .store.trash_open == false && .store.active_board_kind == "" {
 
                         // ── View 1: Overview & Daily Focus Dashboard (概览)
                         if .store.view_mode == "overview" {
@@ -2577,6 +2745,24 @@ widget App {
                                 style: secondary_btn }
                         }
 
+                        // v2.1 Scenario Templates Quick Loader
+                        col {
+                            style: inspector_section
+                            text "快速场景模板" { style: section_lbl }
+                            row {
+                                style: "w-full items-center gap-1.5 flex-wrap"
+                                button "⚡ 个人 GTD" { onclick: .ApplyTemplate("personal_gtd")
+                                    variant: "ghost"
+                                    style: secondary_btn }
+                                button "🚀 版本发布" { onclick: .ApplyTemplate("software_release")
+                                    variant: "ghost"
+                                    style: secondary_btn }
+                                button "🎯 季度 OKR" { onclick: .ApplyTemplate("quarterly_okr")
+                                    variant: "ghost"
+                                    style: secondary_btn }
+                            }
+                        }
+
                         // Data Export & Import
                         col {
                             style: "w-full gap-2 pt-2 border-t border-border"
@@ -2596,11 +2782,11 @@ widget App {
                             if .store.export_text != "" {
                                 text .store.export_text { style: "w-full max-h-28 overflow-y-auto p-2 rounded-lg bg-muted/50 border border-border text-[11px] font-mono text-foreground whitespace-pre-wrap" }
                             }
-                            input {
+                            textarea {
                                 value: .store.import_draft
                                 oninput: .ImportDraftEdit
-                                placeholder: "粘贴 JSON 快照以导入…"
-                                style: field_input
+                                placeholder: "粘贴多行 JSON 快照以导入…"
+                                style: field_textarea
                             }
                             button "导入 JSON 快照" { onclick: .RunImportJson
                                 style: primary_btn }
@@ -2793,11 +2979,11 @@ widget App {
                                         oninput: .EditTags
                                         placeholder: "核心,前端"
                                         style: field_input }
-                                    text "备注" { style: section_lbl }
-                                    input { value: .store.edit_notes
+                                    text "备注（支持多行 Markdown）" { style: section_lbl }
+                                    textarea { value: .store.edit_notes
                                         oninput: .EditNotes
-                                        placeholder: "补充说明或验收标准…"
-                                        style: field_input }
+                                        placeholder: "补充说明、会议纪要或验收清单…"
+                                        style: field_textarea }
                                     text "优先级" { style: section_lbl }
                                     row {
                                         style: "w-full items-center gap-1 flex-wrap"
@@ -3019,10 +3205,20 @@ widget App {
                                             text f"已专注 ${.store.sel_actual_label}" { style: badge_primary }
                                         }
                                         row {
-                                            style: "w-full items-center gap-1 flex-wrap"
-                                            button "🍅 25m 专注" { onclick: .FocusStart(.store.selected_id, 25)
+                                            style: "w-full items-center gap-1.5 flex-wrap"
+                                            button "🍅 25m" { onclick: .FocusStart(.store.selected_id, 25)
                                                 variant: "ghost"
                                                 style: secondary_btn }
+                                            button "45m" { onclick: .FocusStart(.store.selected_id, 45)
+                                                variant: "ghost"
+                                                style: secondary_btn }
+                                            button "15m" { onclick: .FocusStart(.store.selected_id, 15)
+                                                variant: "ghost"
+                                                style: secondary_btn }
+                                        }
+                                        row {
+                                            style: "w-full items-center gap-1 flex-wrap"
+                                            text "补录：" { style: caption_text }
                                             button "+15m" { onclick: .LogFocusQuick(15)
                                                 variant: "ghost"
                                                 style: ghost_btn }
@@ -3371,9 +3567,23 @@ widget App {
         .BatchSelectAllVisible -> { store.BatchSelectAllVisible() }
         .BatchClear -> { store.BatchClear() }
         .BatchApply(a, v) -> { store.BatchApply(a, v) }
-        .FocusStart(id, m) -> { store.FocusStart(id, m) }
-        .FocusStop -> { store.FocusStop() }
-        .FocusCompleteLog -> { store.FocusCompleteLog() }
+        .FocusStart(id, m) -> {
+            store.FocusStart(id, m)
+            .focus_active = store.focus_running
+        }
+        .FocusTogglePause -> { store.FocusTogglePause() }
+        .FocusTick -> {
+            store.FocusTick()
+            .focus_active = store.focus_running
+        }
+        .FocusStop -> {
+            store.FocusStop()
+            .focus_active = false
+        }
+        .FocusCompleteLog -> {
+            store.FocusCompleteLog()
+            .focus_active = store.focus_running
+        }
         .LogFocusQuick(m) -> { store.LogFocusQuick(m) }
         .ToggleReminders -> { store.ToggleReminders() }
         .SetSelectedReminder(p) -> { store.SetSelectedReminder(p) }
@@ -3406,5 +3616,13 @@ widget App {
         .ToggleListDone -> { store.ToggleListDone() }
         .ToggleRailCal -> { store.ToggleRailCal() }
         .DuplicateSelected -> { store.DuplicateSelected() }
+        .OpenTrash -> { store.OpenTrash() }
+        .CloseTrash -> { store.CloseTrash() }
+        .RestoreTrashItem(tid) -> { store.RestoreTrashItem(tid) }
+        .UndoLastDelete -> { store.UndoLastDelete() }
+        .PurgeTrashItem(tid) -> { store.PurgeTrashItem(tid) }
+        .EmptyTrash -> { store.EmptyTrash() }
+        .ApplyTemplate(tid) -> { store.ApplyTemplate(tid) }
+        .CloseOverlays -> { store.CloseOverlays() }
     }
 }

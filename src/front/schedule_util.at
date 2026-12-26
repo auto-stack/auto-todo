@@ -1244,3 +1244,16 @@ pub fn sum_cal_month_events(cells []CalGridCell) int {
     }
     return s
 }
+
+
+pub fn fmt_countdown_mmss(total_secs int) str {
+    var s int = total_secs
+    if s < 0 {
+        s = 0
+    }
+    var mm int = sc_idiv(s, 60)
+    var ss int = s % 60
+    var ms str = if mm < 10 { f"0${mm}" } else { f"${mm}" }
+    var sss str = if ss < 10 { f"0${ss}" } else { f"${ss}" }
+    return f"${ms}:${sss}"
+}

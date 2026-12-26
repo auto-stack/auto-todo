@@ -636,6 +636,75 @@ class ProWorkbenchApiTest(unittest.TestCase):
             finally:
                 self.stop_proc(proc)
 
+    def test_06_v21_trash_restore_purge_and_templates(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="todo_v21_") as tmp:
+            proc, base = self.start_todo(pathlib.Path(tmp) / "data")
+            try:
+                # 1. Apply scenario template on clean empty DB
+                bad_tpl = http_json(
+                    base + "/api/templates/apply",
+                    "POST",
+                    {"template_id": "unknown_tpl"},
+                )
+                self.assertFalse(bad_tpl["ok"])
+                self.assertEqual(bad_tpl["err_code"], "invalid_template")
+
+                tpl = http_json(
+                    base + "/api/templates/apply",
+                    "POST",
+                    {"template_id": "software_release"},
+                )
+                self.assertTrue(tpl["ok"], tpl)
+                self.assertEqual(tpl["projects_created"], 1)
+                self.assertEqual(tpl["items_created"], 4)
+
+                items = http_json(base + "/api/items")["items"]
+                self.assertEqual(len(items), 4)
+                links = http_json(base + "/api/links")["links"]
+                self.assertEqual(len(links), 1)
+
+                # 2. Delete one item -> moves to trash_items (work_items count drops to 3)
+                target = items[0]
+                del_r = http_json(base + f"/api/items/{target['id']}", "DELETE")
+                self.assertTrue(del_r["ok"], del_r)
+                self.assertEqual(len(http_json(base + "/api/items")["items"]), 3)
+
+                trash = http_json(base + "/api/trash")
+                self.assertTrue(trash["ok"], trash)
+                self.assertEqual(len(trash["items"]), 1)
+                tid = trash["items"][0]["id"]
+                self.assertEqual(trash["items"][0]["title"], target["title"])
+
+                # 3. Restore from trash -> back in work_items, removed from trash
+                rest = http_json(base + f"/api/trash/{tid}/restore", "POST", {})
+                self.assertTrue(rest["ok"], rest)
+                self.assertEqual(rest["item"]["title"], target["title"])
+                self.assertEqual(len(http_json(base + "/api/items")["items"]), 4)
+                self.assertEqual(len(http_json(base + "/api/trash")["items"]), 0)
+
+                # 4. Delete two items via batch -> purge one -> empty rest
+                cur_items = http_json(base + "/api/items")["items"]
+                b_del = http_json(
+                    base + "/api/items/batch",
+                    "POST",
+                    {
+                        "ids_csv": f"{cur_items[0]['id']},{cur_items[1]['id']}",
+                        "action": "delete",
+                        "value": "",
+                    },
+                )
+                self.assertTrue(b_del["ok"], b_del)
+                trash2 = http_json(base + "/api/trash")["items"]
+                self.assertEqual(len(trash2), 2)
+                p1 = http_json(base + f"/api/trash/{trash2[0]['id']}", "DELETE")
+                self.assertTrue(p1["ok"], p1)
+                self.assertEqual(len(http_json(base + "/api/trash")["items"]), 1)
+                emp = http_json(base + "/api/trash", "DELETE")
+                self.assertTrue(emp["ok"], emp)
+                self.assertEqual(len(http_json(base + "/api/trash")["items"]), 0)
+            finally:
+                self.stop_proc(proc)
+
 
 if __name__ == "__main__":
     unittest.main()

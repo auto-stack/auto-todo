@@ -1,6 +1,6 @@
 # AutoTodo 产品路线图
 
-更新于 2026-12-25。AutoTodo 提供专业事务与项目管理六视图工作台、共享服务与跨应用系统级日历双向集成。Phase 1 设计见[工作项与多视图设计](design/01-autotodo-work-items.md)，Phase 2 设计见[工作台深化与日程联动设计](design/02-autotodo-phase2-workbench-and-schedule.md)，Phase 3（v2.0 Pro）设计与 6 张高保真子界面图见[AutoTodo Pro 专业工作台与系统级日历设计](design/03-autotodo-pro-workbench-and-system-calendar.md)。
+更新于 2026-12-26。AutoTodo（v2.1 Commercial GA）提供专业事务与项目管理六视图工作台、共享服务与跨应用系统级日历双向集成。Phase 1 设计见[工作项与多视图设计](design/01-autotodo-work-items.md)，Phase 2 设计见[工作台深化与日程联动设计](design/02-autotodo-phase2-workbench-and-schedule.md)，Phase 3（v2.0 Pro）设计与 6 张高保真子界面图见[AutoTodo Pro 专业工作台与系统级日历设计](design/03-autotodo-pro-workbench-and-system-calendar.md)。
 
 ## 当前基线
 
@@ -32,5 +32,6 @@
 |---|---|---|---|
 | 9 | TODO-010 · AutoTodo Pro 六视图专业工作台、AutoOS 统一主题与系统级日历集成（`calendar.fpack/1` + `calendarfp 0.1.0`） | `delivered` | [pro-workbench-and-calendar.md](specs/todo/pro-workbench-and-calendar.md) · [设计文档与 6 张子界面图](design/03-autotodo-pro-workbench-and-system-calendar.md) · API 跨进程联调 4/4、ACE 原生桌面 5/5、Vue 生产构建与 `autoui-style` 审计全绿。 |
 | 10 | TODO-011 · Phase 4 旗舰效率增强（⌘K 命令面板与自然语言录入、原子批量操作、番茄专注工时、到期提醒队列、已保存筛选视图）+ AutoOS `calendar.fpack/1` 桌面托管装配与真实浏览器实机 QA | `delivered` | [pro-workbench-and-calendar.md](specs/todo/pro-workbench-and-calendar.md) · [calendar-featurepack-hosting.md](../../auto-os/docs/specs/communication/calendar-featurepack-hosting.md) · API 5/5、ACE 原生桌面 6/6、真实浏览器全 6 视图实测零报错。 |
+| 11 | v2.1 Commercial GA · 商业级打磨冲刺（软删除回收站 + Toast 一键撤销恢复、原生实时 `MM:SS` 番茄钟倒计时、空库一键场景模板、全局 `Ctrl+K`/`Esc` 快捷键、多行 `textarea` 备注与导入） | `delivered` | [pro-workbench-and-calendar.md](specs/todo/pro-workbench-and-calendar.md) · API 6/6、ACE 原生桌面 7/7、真实浏览器全特性实测零报错、`autoui-style` 审计全绿。 |
 
 TodoMVC 继续作为 [AutoUI 教学示例](../../auto-ui/examples/ui/013-todo/README.md) 独立演进。产品仓在各自独立 clone `main` 上顺序开发与复审，AutoOS 组合装配在独立 worktree 执行并按精确提交更新 gitlink。

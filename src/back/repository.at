@@ -282,7 +282,7 @@ fn ensure_schema() str {
 fn extra_table_count(db SqliteDb, v2 bool) int {
     var sql str = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('meta','todos')"
     if v2 {
-        sql = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('meta','work_items','item_links','kanban_boards','kanban_imports','kanban_card_map','fp_item_refs','fp_receipts','todo_projects','item_checklists','saved_views')"
+        sql = "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('meta','work_items','item_links','kanban_boards','kanban_imports','kanban_card_map','fp_item_refs','fp_receipts','todo_projects','item_checklists','saved_views','trash_items')"
     }
     var rows List<List<str>> = db.query(sql)
     if rows.len() > 0 {
@@ -333,6 +333,10 @@ fn create_v2_tables(db SqliteDb) int {
     if sv < 0 {
         return -1
     }
+    var tr int = db.exec("CREATE TABLE IF NOT EXISTS trash_items(id INTEGER PRIMARY KEY AUTOINCREMENT, orig_id INTEGER NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL, parent_id INTEGER NOT NULL DEFAULT 0, due_date TEXT NOT NULL DEFAULT '', start_date TEXT NOT NULL DEFAULT '', priority TEXT NOT NULL DEFAULT '', project_id TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '', estimate_min INTEGER NOT NULL DEFAULT 0, actual_min INTEGER NOT NULL DEFAULT 0, remind_at TEXT NOT NULL DEFAULT '', recurrence TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', deleted_at TEXT NOT NULL DEFAULT '')")
+    if tr < 0 {
+        return -1
+    }
     return 0
 }
 
@@ -370,7 +374,8 @@ fn ensure_v2_kanban_extensions(db SqliteDb) str {
     var has_tp bool = table_exists(db, "todo_projects")
     var has_cl bool = table_exists(db, "item_checklists")
     var has_sv bool = table_exists(db, "saved_views")
-    if has_pri && has_bid && has_rec && has_next_occ && has_proj && has_sdate && has_tags && has_est && has_act && has_rem && has_kb && has_ki && has_km && has_fr && has_fp && has_tp && has_cl && has_sv {
+    var has_tr bool = table_exists(db, "trash_items")
+    if has_pri && has_bid && has_rec && has_next_occ && has_proj && has_sdate && has_tags && has_est && has_act && has_rem && has_kb && has_ki && has_km && has_fr && has_fp && has_tp && has_cl && has_sv && has_tr {
         return ""
     }
     if has_pri == false {
@@ -1169,6 +1174,9 @@ pub fn repo_item_delete(id int) str {
         return err_envelope("storage_unwritable")
     }
     var del_status str = json.as_string(json.get(cur_js, "status"))
+    if cur_bid == "" {
+        db.exec("INSERT INTO trash_items(orig_id, kind, title, status, parent_id, due_date, start_date, priority, project_id, tags, estimate_min, actual_min, remind_at, recurrence, notes, deleted_at) SELECT id, kind, title, status, parent_id, due_date, start_date, priority, project_id, tags, estimate_min, actual_min, remind_at, recurrence, notes, datetime('now','localtime') FROM work_items WHERE id=" + json.encode(id))
+    }
     var del int = db.exec("DELETE FROM work_items WHERE id=" + json.encode(id))
     if del < 0 {
         db.exec("ROLLBACK")
@@ -3000,6 +3008,7 @@ pub fn repo_items_batch(ids_csv str, action str, value str) str {
                     var next_d str = add_days_ymd(base_d, 1)
                     ok_step = db.exec("UPDATE work_items SET due_date=" + sql_str(next_d) + ", rev=" + json.encode(rev) + ", updated_at=datetime('now','localtime') WHERE id=" + json.encode(id))
                 } else if action == "delete" {
+                    db.exec("INSERT INTO trash_items(orig_id, kind, title, status, parent_id, due_date, start_date, priority, project_id, tags, estimate_min, actual_min, remind_at, recurrence, notes, deleted_at) SELECT id, kind, title, status, parent_id, due_date, start_date, priority, project_id, tags, estimate_min, actual_min, remind_at, recurrence, notes, datetime('now','localtime') FROM work_items WHERE id=" + json.encode(id) + " AND board_id=''")
                     db.exec("UPDATE work_items SET parent_id=0 WHERE parent_id=" + json.encode(id))
                     db.exec("DELETE FROM item_links WHERE from_id=" + json.encode(id) + " OR to_id=" + json.encode(id))
                     db.exec("DELETE FROM item_checklists WHERE item_id=" + json.encode(id))
@@ -3245,4 +3254,193 @@ pub fn repo_saved_view_delete(id str) str {
     }
     backup_after_commit(db)
     return ok_envelope("{\"id\":0,\"text\":\"\",\"done\":false}", 1)
+}
+
+
+// ═══════════════════════════════════════════════════════════
+// v2.1 Commercial GA：回收站（软删除/恢复/清空）+ 一键场景模板
+// ═══════════════════════════════════════════════════════════
+
+fn trash_row_json(r List<str>) str {
+    return "{\"id\":" + r[0] + ",\"orig_id\":" + r[1] + ",\"kind\":" + json.encode(r[2]) + ",\"title\":" + json.encode(r[3]) + ",\"status\":" + json.encode(r[4]) + ",\"due_date\":" + json.encode(r[5]) + ",\"priority\":" + json.encode(r[6]) + ",\"project_id\":" + json.encode(r[7]) + ",\"tags\":" + json.encode(r[8]) + ",\"estimate_min\":" + r[9] + ",\"actual_min\":" + r[10] + ",\"notes\":" + json.encode(r[11]) + ",\"deleted_at\":" + json.encode(r[12]) + "}"
+}
+
+pub fn repo_trash_list() str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"err_detail\":\"\",\"items\":[]}"
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var rows List<List<str>> = db.query("SELECT id, orig_id, kind, title, status, due_date, priority, project_id, tags, estimate_min, actual_min, notes, deleted_at FROM trash_items ORDER BY id DESC LIMIT 100")
+    var out str = "["
+    var i int = 0
+    for i < rows.len() {
+        if i > 0 {
+            out = out + ","
+        }
+        out = out + trash_row_json(rows[i])
+        i = i + 1
+    }
+    out = out + "]"
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"items\":" + out + "}"
+}
+
+pub fn repo_trash_restore(tid int) str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        var lerr str = sqlite.last_error()
+        return item_err(oerr, lerr)
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return item_err("second_writer", "another writer holds the storage lock")
+    }
+    var rows List<List<str>> = db.query("SELECT id, orig_id, kind, title, status, parent_id, due_date, start_date, priority, project_id, tags, estimate_min, actual_min, remind_at, recurrence, notes FROM trash_items WHERE id=" + json.encode(tid))
+    if rows.len() < 1 {
+        db.exec("ROLLBACK")
+        return item_err("not_found", "trash item not found")
+    }
+    var r = rows[0]
+    var nid int = next_id_on(db)
+    var st str = r[4]
+    if is_column(st) == false {
+        st = "todo"
+    }
+    var pid int = parse_int(r[5])
+    if pid > 0 && item_exists(db, pid) == false {
+        pid = 0
+    }
+    var ord int = column_tail(db, st, "")
+    var ins int = db.exec("INSERT INTO work_items(id, kind, title, status, parent_id, due_date, sort_order, source_ref, notes, rev, created_at, updated_at, priority, board_id, recurrence, next_occurrence_id, project_id, start_date, tags, estimate_min, actual_min, remind_at) VALUES(" + json.encode(nid) + ", " + sql_str(r[2]) + ", " + sql_str(r[3]) + ", " + sql_str(st) + ", " + json.encode(pid) + ", " + sql_str(r[6]) + ", " + json.encode(ord) + ", '', " + sql_str(r[15]) + ", 1, datetime('now','localtime'), datetime('now','localtime'), " + sql_str(r[8]) + ", '', " + sql_str(r[14]) + ", 0, " + sql_str(r[9]) + ", " + sql_str(r[7]) + ", " + sql_str(r[10]) + ", " + r[11] + ", " + r[12] + ", " + sql_str(r[13]) + ")")
+    if ins < 0 {
+        db.exec("ROLLBACK")
+        return item_err("storage_unwritable", "restore insert failed")
+    }
+    bump_next_id_on(db, nid)
+    db.exec("DELETE FROM trash_items WHERE id=" + json.encode(tid))
+    if db.exec("COMMIT") < 0 {
+        return item_err("storage_unwritable", "restore commit failed")
+    }
+    backup_after_commit(db)
+    return item_ok(read_item(db, nid))
+}
+
+pub fn repo_trash_purge(tid int) str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        return err_detail_envelope(oerr, "open failed")
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return err_detail_envelope("second_writer", "storage locked")
+    }
+    var chk List<List<str>> = db.query("SELECT id FROM trash_items WHERE id=" + json.encode(tid))
+    if chk.len() < 1 {
+        db.exec("ROLLBACK")
+        return err_detail_envelope("not_found", "trash item not found")
+    }
+    db.exec("DELETE FROM trash_items WHERE id=" + json.encode(tid))
+    if db.exec("COMMIT") < 0 {
+        return err_detail_envelope("storage_unwritable", "commit failed")
+    }
+    backup_after_commit(db)
+    return ok_envelope("{\"id\":" + json.encode(tid) + ",\"text\":\"\",\"done\":false}", 1)
+}
+
+pub fn repo_trash_empty() str {
+    var oerr str = open_repository()
+    if oerr != "" {
+        return err_detail_envelope(oerr, "open failed")
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    if db.exec("BEGIN IMMEDIATE") < 0 {
+        return err_detail_envelope("second_writer", "storage locked")
+    }
+    var cnt_rows List<List<str>> = db.query("SELECT COUNT(*) FROM trash_items")
+    var cnt int = 0
+    if cnt_rows.len() > 0 {
+        cnt = parse_int(cnt_rows[0][0])
+    }
+    db.exec("DELETE FROM trash_items")
+    if db.exec("COMMIT") < 0 {
+        return err_detail_envelope("storage_unwritable", "commit failed")
+    }
+    backup_after_commit(db)
+    return ok_envelope("{\"id\":0,\"text\":\"\",\"done\":false}", cnt)
+}
+
+/// 一键应用新用户场景模板（personal_gtd | software_release | quarterly_okr）
+pub fn repo_apply_template(template_id str) str {
+    var valid bool = template_id == "personal_gtd" || template_id == "software_release" || template_id == "quarterly_okr"
+    if valid == false {
+        return "{\"ok\":false,\"err_code\":\"invalid_template\",\"err_detail\":\"template_id must be personal_gtd|software_release|quarterly_okr\",\"template_id\":" + json.encode(template_id) + ",\"projects_created\":0,\"items_created\":0}"
+    }
+    var oerr str = open_repository()
+    if oerr != "" {
+        return "{\"ok\":false,\"err_code\":" + json.encode(oerr) + ",\"err_detail\":\"open failed\",\"template_id\":" + json.encode(template_id) + ",\"projects_created\":0,\"items_created\":0}"
+    }
+    var db SqliteDb = sqlite.open(db_path())
+    var today str = today_on(db)
+    var d1 str = add_days_ymd(today, 1)
+    var d3 str = add_days_ymd(today, 3)
+    var d7 str = add_days_ymd(today, 7)
+    var d14 str = add_days_ymd(today, 14)
+    var p_cnt int = 0
+    var i_cnt int = 0
+    if template_id == "personal_gtd" {
+        var pr_js str = repo_project_create("个人效率与日常", "emerald", "folder", "每日聚焦、习惯打卡与每周复盘")
+        var pr_d = json.parse(pr_js)
+        var pid str = json.as_string(json.get(json.get(pr_d, "project"), "id"))
+        if pid != "" { p_cnt = p_cnt + 1 }
+        var a1 = json.parse(repo_item_create_pro("action", "晨间规划：确定今日 Top 3 重点任务", 0, pid, "P0", today, today, "weekdays", "GTD,每日", 30, "保持收件箱清零，优先完成最重要的一件事"))
+        var id1 int = json.as_int(json.get(json.get(a1, "item"), "id"))
+        if id1 > 0 {
+            i_cnt = i_cnt + 1
+            repo_checklist_add(id1, "清空收件箱并设定优先级")
+            repo_checklist_add(id1, "将关键任务排入系统日历时间块")
+        }
+        var a2 = json.parse(repo_item_create_pro("action", "深度阅读与笔记整理 45 分钟", 0, pid, "P1", today, d1, "daily", "学习,专注", 45, "开启 25 分钟番茄专注计时"))
+        if json.as_int(json.get(json.get(a2, "item"), "id")) > 0 { i_cnt = i_cnt + 1 }
+        var a3 = json.parse(repo_item_create_pro("action", "每周五晚 18:00 复盘本周交付与工时", 0, pid, "P1", d3, d7, "weekly", "复盘", 60, "检查完成率与下周重点"))
+        if json.as_int(json.get(json.get(a3, "item"), "id")) > 0 { i_cnt = i_cnt + 1 }
+    } else if template_id == "software_release" {
+        var pr_js str = repo_project_create("产品版本发布", "indigo", "layers", "从需求规划、里程碑到灰度上线的完整交付流")
+        var pr_d = json.parse(pr_js)
+        var pid str = json.as_string(json.get(json.get(pr_d, "project"), "id"))
+        if pid != "" { p_cnt = p_cnt + 1 }
+        var g1 = json.parse(repo_item_create_pro("goal", "发布稳定版 v2.1 商业版本", 0, pid, "P0", today, d14, "", "发布,核心", 480, "确保全端验收通过并上线"))
+        var gid int = json.as_int(json.get(json.get(g1, "item"), "id"))
+        if gid > 0 { i_cnt = i_cnt + 1 }
+        var m1 = json.parse(repo_item_create_pro("milestone", "里程碑 M1：核心接口冻结与联调", gid, pid, "P0", today, d3, "", "架构,后端", 180, "完成回归与压测"))
+        var mid int = json.as_int(json.get(json.get(m1, "item"), "id"))
+        if mid > 0 {
+            i_cnt = i_cnt + 1
+            repo_checklist_add(mid, "完成 API 自动化回归测试")
+            repo_checklist_add(mid, "核验数据迁移与向后兼容")
+        }
+        var t1 = json.parse(repo_item_create_pro("action", "双端视觉走查与暗色主题精修", gid, pid, "P1", d1, d7, "", "UI,体验", 120, "检查 Light / Dark / Solarized 对比度"))
+        var tid1 int = json.as_int(json.get(json.get(t1, "item"), "id"))
+        if tid1 > 0 { i_cnt = i_cnt + 1 }
+        var t2 = json.parse(repo_item_create_pro("action", "构建安装包并发布 Release Notes", gid, pid, "P1", d7, d14, "", "发布,文档", 90, "准备签名校验与安装指南"))
+        var tid2 int = json.as_int(json.get(json.get(t2, "item"), "id"))
+        if tid2 > 0 {
+            i_cnt = i_cnt + 1
+            if mid > 0 {
+                repo_link_add(tid2, mid, "depends")
+            }
+        }
+    } else if template_id == "quarterly_okr" {
+        var pr_js str = repo_project_create("季度 OKR 攻坚", "coral", "flag", "目标拆解、关键结果追踪与跨项目协同")
+        var pr_d = json.parse(pr_js)
+        var pid str = json.as_string(json.get(json.get(pr_d, "project"), "id"))
+        if pid != "" { p_cnt = p_cnt + 1 }
+        var o1 = json.parse(repo_item_create_pro("goal", "O1：打造一流产品体验与用户口碑", 0, pid, "P0", today, d14, "", "OKR,战略", 360, "季度核心北极星目标"))
+        var oid int = json.as_int(json.get(json.get(o1, "item"), "id"))
+        if oid > 0 { i_cnt = i_cnt + 1 }
+        var kr1 = json.parse(repo_item_create_pro("milestone", "KR1：核心工作流 0 报错且 7 日留存提升", oid, pid, "P0", today, d7, "", "KR,质量", 120, "建立端到端回归与实机验收"))
+        if json.as_int(json.get(json.get(kr1, "item"), "id")) > 0 { i_cnt = i_cnt + 1 }
+        var kr2 = json.parse(repo_item_create_pro("action", "KR2：收集 20 位种子用户深度访谈反馈", oid, pid, "P1", d1, d14, "", "用户,增长", 120, "整理高频痛点并排入下一周期路线图"))
+        if json.as_int(json.get(json.get(kr2, "item"), "id")) > 0 { i_cnt = i_cnt + 1 }
+    }
+    return "{\"ok\":true,\"err_code\":\"\",\"err_detail\":\"\",\"template_id\":" + json.encode(template_id) + ",\"projects_created\":" + json.encode(p_cnt) + ",\"items_created\":" + json.encode(i_cnt) + "}"
 }

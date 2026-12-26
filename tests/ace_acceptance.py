@@ -424,6 +424,47 @@ class AutoTodoAceAcceptanceTest(unittest.TestCase):
             self.assertGreaterEqual(row[4], 15)
             self.assertEqual(svs, [("核心冲刺视图",)])
 
+    def test_v21_templates_and_trash_restore(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="auto_todo_v21_ace_") as tmp:
+            data_dir = pathlib.Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1. Brand-new empty DB -> ApplyTemplate -> SelectItem -> AskDelete -> DeleteSelected -> UndoLastDelete
+            proc1, ev1 = run_ace_todo(
+                data_dir,
+                script=(
+                    "40:await-click:0:ApplyTemplate,"
+                    "90:await-click:0:SelectItem,"
+                    "120:await-click:0:AskDelete,"
+                    "150:await-click:0:DeleteSelected,"
+                    "190:await-click:0:UndoLastDelete"
+                ),
+                hold_ms=22000,
+            )
+            combined1 = proc1.stdout + "\n" + proc1.stderr
+            self.assertEqual(proc1.returncode, 0, f"v2.1 ACE run 1 failed:\n{combined1}")
+            self.assertNotIn("VM_SESSION_FATAL", combined1)
+            assert ev1 is not None
+            self.assertEqual(ev1.get("errors"), [])
+            st1 = package_states(ev1)
+            self.assertEqual(st1.get("st_load_err"), "", st1)
+            self.assertEqual(st1.get("st_action_err"), "", st1)
+            self.assertEqual(st1.get("st_n_total"), 3, st1)
+            self.assertEqual(st1.get("st_n_trash"), 0, st1)
+            self.assertIn("已撤销删除", st1.get("st_info_toast", ""), st1)
+
+            db_path = data_dir / "todos.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                n_items = conn.execute("SELECT COUNT(*) FROM work_items").fetchone()[0]
+                n_projs = conn.execute("SELECT COUNT(*) FROM todo_projects").fetchone()[0]
+                n_trash = conn.execute("SELECT COUNT(*) FROM trash_items").fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(n_items, 3)
+            self.assertEqual(n_projs, 1)
+            self.assertEqual(n_trash, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

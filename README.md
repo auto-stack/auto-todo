@@ -1,14 +1,20 @@
 # auto-todo
 
-AutoTodo Pro（v2.0）——使用 AutoLang / AutoUI 开发的专业事务与项目管理工作台，面向日常个人效率与中小型研发项目规划：
+AutoTodo Pro（v2.1 Commercial GA）——使用 AutoLang / AutoUI 开发的专业事务与项目管理工作台，面向日常个人效率与中小型研发项目规划：
 
 - **六大专业子视图共享同一工作项内核**：概览仪表盘（Overview）、多层级路线树（Roadmap Tree）、四列专业看板（Kanban Board）、GTD 结构化清单（Task List）、系统日程规划（Calendar & Schedule）与里程碑时间线（Timeline Gantt），并完整保留原生手动板与多仓 Git 只读计划板。
-- **专业项目管理能力**：项目空间（Projects）、工作项开始/截止日期、标签与预估工时、子检查清单（Sub-Checklists）、依赖/贡献防环关系、`daily`/`weekdays`/`weekly`/`monthly` 重复滚转、Markdown / JSON 导出与 JSON 快照导入。
+- **专业项目管理与商业级打磨（v2.1）**：项目空间（Projects）、工作项开始/截止日期、标签与预估/实际工时、子检查清单（Sub-Checklists）、依赖/贡献防环关系、`daily`/`weekdays`/`weekly`/`monthly` 重复滚转、实时秒级 `MM:SS` 番茄专注倒计时（支持暂停/继续与自动落账）、软删除回收站与 Toast 一键「撤销恢复」、空库一键场景模板（个人 GTD / 软件发布 / 季度 OKR）、`Ctrl+K`/`Esc` 全局快捷键、多行 Markdown 备注与 JSON 快照导入导出。
 - **系统级日历双向集成**：内嵌 AutoCalendar 官方组件包 `calendarfp 0.1.0`（`MiniCalendarWidget` + `FpCalendarAgendaPanel`），并通过 `calendar.fpack/1` fail-closed 代理实现工作项一键「排入系统日历」与同屏双向日程规划。
 - **AutoOS 统一主题样式系统**：完整消费 `vendor/themes`（`Auto` / `Solarized` × `Light` / `Dark` + 5 品牌强调色）与 `vendor/stylekit`，零硬编码色板，原生支持 Vue Web 与 ACE 桌面双端一致渲染。
 
 设计文档与 6 张全套高保真子界面设计图见 [AutoTodo Pro 架构与系统级日历设计](docs/design/03-autotodo-pro-workbench-and-system-calendar.md)（早期阶段见 [Phase 1 设计](docs/design/01-autotodo-work-items.md)、[Phase 2 设计](docs/design/02-autotodo-phase2-workbench-and-schedule.md) 与 [产品路线图](docs/roadmap-v0.6.md)）。
 通用 TodoMVC 教学示例见 [AutoUI Demo](../auto-ui/examples/ui/013-todo/README.md)。
+
+更新：2026-12-26。**AutoTodo v2.1 Commercial GA** 已完成全量开发、实机浏览器 QA 与双端验收：
+- 软删除回收站（`trash_items`）+ Toast 一键「撤销恢复」与彻底清理/清空；
+- 原生 AutoUI 实时秒级番茄钟倒计时（`timer { FocusTick (every_ms: 1000, when: .focus_active) }`，`MM:SS` 跳秒、暂停/继续、到期自动计入 `actual_min`）；
+- 纯净空库首启保留不变，新增 3 套一键场景模板（`personal_gtd` / `software_release` / `quarterly_okr`）；
+- 全局 `Ctrl+K` / `Esc` 快捷键、`⌘K` 斜杠指令提示与多行 `<textarea>` 备注/快照编辑器。
 
 更新：2026-12-25。**TODO-010（AutoTodo Pro v2.0 专业工作台与系统级日历集成）** 已完成设计、实施与全量验证：
 - 规范见 [pro-workbench-and-calendar.md](docs/specs/todo/pro-workbench-and-calendar.md)；
@@ -59,8 +65,8 @@ auto run -r vm
 ## 验证入口（TODO-001/002/004/010）
 
 ```sh
-python3 tests/verify_pro_workbench_api.py -v       # TODO-010 Pro 后端 + 项目/子清单/导入导出 + 跨进程 calendar.fpack/1 实时联动
-python3 tests/ace_acceptance.py -v                 # ACE 原生桌面全量验收（含 Pro 项目/检查清单/深色主题持久化，5/5）
+python3 tests/verify_pro_workbench_api.py -v       # v2.1 Pro 后端 + 项目/子清单/回收站/场景模板 + 跨进程 calendar.fpack/1 实时联动（6/6）
+python3 tests/ace_acceptance.py -v                 # ACE 原生桌面全量验收（含 Pro/Phase 4/v2.1 回收站与模板，7/7）
 python tests/basic/verify_basic.py --profile vue   # API 全量 + v1 升级 + 关系 + 隔离 + Vue 真实 UI（Playwright）
 python tests/basic/verify_basic.py --profile vm    # API 全量 + v1 升级 + 关系 + 隔离 + VM 真实 UI（AutoUI MCP）
 python tests/basic/verify_basic.py --api-only      # API/升级/关系/存储/恢复/故障/schema/隔离/负控电池
