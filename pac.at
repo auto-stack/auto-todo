@@ -1,10 +1,12 @@
 name: "todo"
 version: "2.1.0"
+description: "AutoTodo Pro - Professional task, project, and system-calendar workbench"
 scene: "ui"
 render: "vue"
 icon: "list-checks"
 title: "AutoTodo"
-title_zh: "AutoTodo 专业事务与项目管理"
+title_zh: "AutoTodo · 专业事务与项目"
+category: "productivity"
 api: "rust"
 accent: "indigo"
 
@@ -31,3 +33,12 @@ dep calendarfp {
 desktop: "true"
 front_port: 17814
 back_port: 17815
+
+pacs {
+    id: "auto-todo"
+    title: "AutoTodo"
+    repository: "https://github.com/auto-stack/auto-todo"
+    delivery: "user-zip"
+    release_notes: "AutoTodo v2.1.0 Commercial GA：六视图专业工作台、系统级日历双向集成、软删除回收站与一键撤销恢复、实时番茄倒计时、空库场景模板、全局快捷键与多行备注"
+    keywords: ["todo", "tasks", "kanban", "calendar", "project", "待办", "项目管理"]
+}
