@@ -18,7 +18,7 @@
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -102,7 +102,7 @@ async function main() {
   if (!commit || !/^[0-9a-f]{40}$/u.test(commit)) throw new Error("--commit must be 40 lowercase hex chars");
   if (!tag) throw new Error("--tag is required");
 
-  const { packagePayload, verifyPayload } = await import(join(pacsRoot, "scripts", "package-payload.mjs"));
+  const { packagePayload, verifyPayload } = await import(pathToFileURL(join(pacsRoot, "scripts", "package-payload.mjs")).href);
 
   const ext = osName === "windows" ? ".exe" : "";
   const launcherBin = resolve(values.launcher || findLauncherBinary(osName));
