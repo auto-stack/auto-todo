@@ -10,6 +10,9 @@ use api: ItemLink, LinksResult, LinkResult
 use api: BoardSummary, BoardsResult, ImportReceipt, ImportReceiptResult, ReceiptsResult
 use api: GitCard, GitNode, GitLink, GitDiag, GitBoardResult, SourceDocResult
 use api: HealthStatus, FpReceiptInfo, FpWorkItemsResult, PreferencesResult
+use api: TodoProject, ProjectsResult, ProjectResult, ChecklistStep, ChecklistsResult, ChecklistResult
+use api: WorkbenchPreferences, ExportResult, ImportJsonResult, SysCalEvent, SysCalResult
+use api: BatchResult, RemindersResult, SavedView, SavedViewsResult, SavedViewResult
 use repository
 use kanban_migrate
 use git_plans
@@ -115,6 +118,12 @@ fn item_of(js str) WorkItem {
         updated_at: json.as_string(json.get(it, "updated_at")),
         recurrence: json.as_string(json.get(it, "recurrence")),
         next_occurrence_id: json.as_int(json.get(it, "next_occurrence_id")),
+        project_id: json.as_string(json.get(it, "project_id")),
+        start_date: json.as_string(json.get(it, "start_date")),
+        tags: json.as_string(json.get(it, "tags")),
+        estimate_min: json.as_int(json.get(it, "estimate_min")),
+        actual_min: json.as_int(json.get(it, "actual_min")),
+        remind_at: json.as_string(json.get(it, "remind_at")),
     }
     return w
 }
@@ -677,4 +686,353 @@ pub fn load_scheduled_items(from_date str, to_date str) ItemsResult {
         next_id: json.as_int(json.get(it, "next_id")),
     }
     return r
+}
+
+// ═══════════════════════════════════════════════════════════
+// TODO-010：专业项目管理与系统日历代理门面
+// ═══════════════════════════════════════════════════════════
+
+pub fn create_pro_item(kind str, title str, parent_id int, project_id str, priority str, start_date str, due_date str, recurrence str, tags str, estimate_min int, notes str) ItemResult {
+    var rj str = repository.repo_item_create_pro(kind, title, parent_id, project_id, priority, start_date, due_date, recurrence, tags, estimate_min, notes)
+    return item_result_of(rj)
+}
+
+pub fn update_item_planning(id int, project_id str, start_date str, due_date str, tags str, estimate_min int, priority str, recurrence str, notes str, expected_rev int) ItemResult {
+    var rj str = repository.repo_item_update_planning(id, project_id, start_date, due_date, tags, estimate_min, priority, recurrence, notes, expected_rev)
+    return item_result_of(rj)
+}
+
+fn project_of(js str) TodoProject {
+    var it = json.parse(js)
+    var arch_txt str = json.encode(json.get(it, "archived"))
+    var p TodoProject = TodoProject {
+        id: json.as_string(json.get(it, "id")),
+        name: json.as_string(json.get(it, "name")),
+        color: json.as_string(json.get(it, "color")),
+        icon: json.as_string(json.get(it, "icon")),
+        description: json.as_string(json.get(it, "description")),
+        archived: arch_txt == "true",
+        sort_order: json.as_int(json.get(it, "sort_order")),
+    }
+    return p
+}
+
+pub fn list_projects() ProjectsResult {
+    var js str = repository.repo_projects_list()
+    var it = json.parse(js)
+    var prjs []TodoProject = []
+    var arr = json.get(it, "projects")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var eljs str = json.encode(json.get_at(arr, i))
+        prjs.push(project_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ProjectsResult = ProjectsResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        projects: prjs,
+    }
+    return r
+}
+
+fn project_result_of(js str) ProjectResult {
+    var it = json.parse(js)
+    var pjs str = json.encode(json.get(it, "project"))
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ProjectResult = ProjectResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        project: project_of(pjs),
+    }
+    return r
+}
+
+pub fn create_project(name str, color str, icon str, description str) ProjectResult {
+    var js str = repository.repo_project_create(name, color, icon, description)
+    return project_result_of(js)
+}
+
+pub fn update_project(id str, name str, color str, icon str, description str, archived bool) ProjectResult {
+    var js str = repository.repo_project_update(id, name, color, icon, description, archived)
+    return project_result_of(js)
+}
+
+pub fn delete_project(id str) MutationResult {
+    var js str = repository.repo_project_delete(id)
+    return mutation_of(js)
+}
+
+fn checklist_of(js str) ChecklistStep {
+    var it = json.parse(js)
+    var dn_txt str = json.encode(json.get(it, "done"))
+    var s ChecklistStep = ChecklistStep {
+        id: json.as_int(json.get(it, "id")),
+        item_id: json.as_int(json.get(it, "item_id")),
+        title: json.as_string(json.get(it, "title")),
+        done: dn_txt == "true",
+        sort_order: json.as_int(json.get(it, "sort_order")),
+    }
+    return s
+}
+
+pub fn list_checklists() ChecklistsResult {
+    var js str = repository.repo_checklists_list()
+    var it = json.parse(js)
+    var steps []ChecklistStep = []
+    var arr = json.get(it, "checklists")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var eljs str = json.encode(json.get_at(arr, i))
+        steps.push(checklist_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ChecklistsResult = ChecklistsResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        checklists: steps,
+    }
+    return r
+}
+
+fn checklist_result_of(js str) ChecklistResult {
+    var it = json.parse(js)
+    var sjs str = json.encode(json.get(it, "step"))
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ChecklistResult = ChecklistResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        step: checklist_of(sjs),
+    }
+    return r
+}
+
+pub fn add_checklist(item_id int, title str) ChecklistResult {
+    var js str = repository.repo_checklist_add(item_id, title)
+    return checklist_result_of(js)
+}
+
+pub fn update_checklist(cid int, title str, done bool) ChecklistResult {
+    var js str = repository.repo_checklist_update(cid, title, done)
+    return checklist_result_of(js)
+}
+
+pub fn delete_checklist(cid int) MutationResult {
+    var js str = repository.repo_checklist_delete(cid)
+    return mutation_of(js)
+}
+
+fn wb_prefs_of(js str) WorkbenchPreferences {
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var dm_txt str = json.encode(json.get(it, "dark_mode"))
+    var r WorkbenchPreferences = WorkbenchPreferences {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        initial_view: json.as_string(json.get(it, "initial_view")),
+        theme_name: json.as_string(json.get(it, "theme_name")),
+        dark_mode: dm_txt == "true",
+        accent_color: json.as_string(json.get(it, "accent_color")),
+        week_start: json.as_string(json.get(it, "week_start")),
+    }
+    return r
+}
+
+pub fn get_workbench_prefs() WorkbenchPreferences {
+    var js str = repository.repo_workbench_prefs_get()
+    return wb_prefs_of(js)
+}
+
+pub fn set_workbench_prefs(initial_view str, theme_name str, dark_mode bool, accent_color str, week_start str) WorkbenchPreferences {
+    var js str = repository.repo_workbench_prefs_put(initial_view, theme_name, dark_mode, accent_color, week_start)
+    return wb_prefs_of(js)
+}
+
+fn export_result_of(js str) ExportResult {
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ExportResult = ExportResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        count: json.as_int(json.get(it, "count")),
+        content: json.as_string(json.get(it, "content")),
+    }
+    return r
+}
+
+pub fn export_markdown() ExportResult {
+    var js str = repository.repo_export_markdown()
+    return export_result_of(js)
+}
+
+pub fn export_json() ExportResult {
+    var js str = repository.repo_export_json()
+    return export_result_of(js)
+}
+
+pub fn import_json(payload str) ImportJsonResult {
+    var js str = repository.repo_import_json(payload)
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r ImportJsonResult = ImportJsonResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        imported: json.as_int(json.get(it, "imported")),
+        skipped: json.as_int(json.get(it, "skipped")),
+    }
+    return r
+}
+
+fn sys_cal_ev_of(js str) SysCalEvent {
+    var it = json.parse(js)
+    var ad_txt str = json.encode(json.get(it, "all_day"))
+    var ev SysCalEvent = SysCalEvent {
+        id: json.as_string(json.get(it, "id")),
+        title: json.as_string(json.get(it, "title")),
+        start: json.as_string(json.get(it, "start")),
+        end: json.as_string(json.get(it, "end")),
+        notes: json.as_string(json.get(it, "notes")),
+        all_day: ad_txt == "true",
+        category: json.as_string(json.get(it, "category")),
+        location: json.as_string(json.get(it, "location")),
+        recurrence: json.as_string(json.get(it, "recurrence")),
+    }
+    return ev
+}
+
+pub fn sys_cal_result_of(js str) SysCalResult {
+    var it = json.parse(js)
+    var evs []SysCalEvent = []
+    var arr = json.get(it, "events")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var eljs str = json.encode(json.get_at(arr, i))
+        evs.push(sys_cal_ev_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var rep_txt str = json.encode(json.get(it, "replayed"))
+    var ev_js str = json.encode(json.get(it, "event"))
+    var r SysCalResult = SysCalResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        replayed: rep_txt == "true",
+        rev: json.as_int(json.get(it, "rev")),
+        event: sys_cal_ev_of(ev_js),
+        events: evs,
+    }
+    return r
+}
+
+
+// ═══════════════════════════════════════════════════════════
+// Phase 4（TODO-011）：批量操作、专注工时、到期提醒、已保存视图
+// ═══════════════════════════════════════════════════════════
+
+pub fn batch_items(ids_csv str, action str, value str) BatchResult {
+    var js str = repository.repo_items_batch(ids_csv, action, value)
+    var it = json.parse(js)
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r BatchResult = BatchResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        affected: json.as_int(json.get(it, "affected")),
+        skipped: json.as_int(json.get(it, "skipped")),
+    }
+    return r
+}
+
+pub fn log_focus(id int, minutes int) ItemResult {
+    var js str = repository.repo_item_log_focus(id, minutes)
+    return item_result_of(js)
+}
+
+pub fn set_reminder(id int, remind_at str) ItemResult {
+    var js str = repository.repo_item_set_reminder(id, remind_at)
+    return item_result_of(js)
+}
+
+pub fn due_reminders() RemindersResult {
+    var js str = repository.repo_reminders_due()
+    var it = json.parse(js)
+    var items []WorkItem = []
+    var arr = json.get(it, "items")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var eljs str = json.encode(json.get_at(arr, i))
+        items.push(item_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r RemindersResult = RemindersResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        today: json.as_string(json.get(it, "today")),
+        overdue_count: json.as_int(json.get(it, "overdue_count")),
+        today_count: json.as_int(json.get(it, "today_count")),
+        items: items,
+    }
+    return r
+}
+
+fn saved_view_of(js str) SavedView {
+    var it = json.parse(js)
+    var v SavedView = SavedView {
+        id: json.as_string(json.get(it, "id")),
+        name: json.as_string(json.get(it, "name")),
+        scope: json.as_string(json.get(it, "scope")),
+        filter_mode: json.as_string(json.get(it, "filter_mode")),
+        project_id: json.as_string(json.get(it, "project_id")),
+        search_query: json.as_string(json.get(it, "search_query")),
+        view_mode: json.as_string(json.get(it, "view_mode")),
+        sort_order: json.as_int(json.get(it, "sort_order")),
+    }
+    return v
+}
+
+pub fn list_saved_views() SavedViewsResult {
+    var js str = repository.repo_saved_views_list()
+    var it = json.parse(js)
+    var vs []SavedView = []
+    var arr = json.get(it, "views")
+    var n int = json.len(arr)
+    for i in 0..n {
+        var eljs str = json.encode(json.get_at(arr, i))
+        vs.push(saved_view_of(eljs))
+    }
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r SavedViewsResult = SavedViewsResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        views: vs,
+    }
+    return r
+}
+
+pub fn create_saved_view(name str, scope str, filter_mode str, project_id str, search_query str, view_mode str) SavedViewResult {
+    var js str = repository.repo_saved_view_create(name, scope, filter_mode, project_id, search_query, view_mode)
+    var it = json.parse(js)
+    var vjs str = json.encode(json.get(it, "entry"))
+    var ok_txt str = json.encode(json.get(it, "ok"))
+    var r SavedViewResult = SavedViewResult {
+        ok: ok_txt == "true",
+        err_code: json.as_string(json.get(it, "err_code")),
+        err_detail: json.as_string(json.get(it, "err_detail")),
+        entry: saved_view_of(vjs),
+    }
+    return r
+}
+
+pub fn delete_saved_view(id str) MutationResult {
+    var js str = repository.repo_saved_view_delete(id)
+    return mutation_of(js)
 }

@@ -1,0 +1,7 @@
+// calendarfp —— AutoCalendar reusable calendar UI & FeaturePack package (CALENDAR-004).
+name: "calendarfp"
+version: "0.1.0"
+scene: "ui"
+render: "vue"
+title: "Calendar FeaturePack"
+title_zh: "日历通用组件包"

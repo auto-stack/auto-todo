@@ -1,0 +1,106 @@
+// mini_calendar_widget.at — 可复用轻量月历组件（calendarfp 0.1.0 / CALENDAR-004）。
+//
+// 纯 props/回调驱动：零 store、零网络、零本地时钟依赖。
+// 可直接嵌入 AutoCalendar 侧栏、AutoOS 任务栏时钟弹窗或任意业务应用。
+
+// MiniCalCell row shape (Obj literal / record):
+//   { label: str, date: str, ymd: int, is_other_month: bool,
+//     is_today: bool, is_selected: bool, event_count: int, week_num: str }
+
+style mini_nav_btn = "h-7 w-7 p-0 border-0 rounded-md bg-transparent text-muted-foreground hover:text-foreground hover:bg-accent flex items-center justify-center text-xs font-semibold transition-colors"
+style mini_today_btn = "h-7 w-auto px-2 border-0 rounded-md bg-transparent text-xs font-medium text-primary hover:bg-primary/10 transition-colors"
+style mini_day_sel = "w-6 h-6 min-w-0 p-0 border-0 rounded-full text-xs font-bold bg-primary text-primary-foreground shadow-sm flex items-center justify-center"
+style mini_day_idle = "w-6 h-6 min-w-0 p-0 border-0 rounded-full text-xs font-medium text-foreground hover:bg-accent flex items-center justify-center transition-colors"
+style mini_day_today = "w-6 h-6 min-w-0 p-0 border-0 rounded-full text-xs font-semibold bg-primary/15 text-primary hover:bg-primary/25 flex items-center justify-center transition-colors"
+style mini_day_other = "w-6 h-6 min-w-0 p-0 border-0 rounded-full text-xs font-normal text-muted-foreground/40 hover:bg-accent/50 flex items-center justify-center transition-colors"
+
+widget MiniCalendarWidget (month_title: str, weekdays: List, cells: List, on_prev_month: msg, on_next_month: msg, on_today: msg, on_select_day: msg) {
+    msg { PrevMonth, NextMonth, Today, SelectDay(str, int) }
+
+    model {
+        var last_selected str = ""
+    }
+
+    view {
+        col {
+            style: "w-full bg-card border border-border rounded-xl p-2.5 gap-2"
+
+            // Header: month title + prev/today/next
+            row {
+                style: "w-full items-center justify-between gap-1"
+                text .month_title { style: "text-xs font-semibold text-foreground truncate" }
+                row {
+                    style: "w-auto items-center gap-0.5 shrink-0"
+                    button "‹" {
+                        onclick: .PrevMonth
+                        variant: "ghost"
+                        style: mini_nav_btn
+                    }
+                    button "今" {
+                        onclick: .Today
+                        variant: "ghost"
+                        style: mini_today_btn
+                    }
+                    button "›" {
+                        onclick: .NextMonth
+                        variant: "ghost"
+                        style: mini_nav_btn
+                    }
+                }
+            }
+
+            // Weekday header row
+            grid {
+                cols: 7
+                gap: 2
+                style: "w-full"
+                for wd in .weekdays {
+                    grid-item {
+                        text wd { style: "text-[11px] font-medium text-muted-foreground text-center py-0.5" }
+                    }
+                }
+            }
+
+            // 6-week (42-cell) day grid with compact event density dots
+            grid {
+                cols: 7
+                gap: 2
+                style: "w-full"
+                for cell in .cells {
+                    grid-item {
+                        col {
+                            style: "w-full h-8 items-center gap-0.5"
+                            button cell.label {
+                                onclick: .SelectDay(cell.date, cell.ymd)
+                                variant: "ghost"
+                                style: if cell.is_selected {
+                                    mini_day_sel
+                                } else if cell.is_other_month {
+                                    mini_day_other
+                                } else if cell.is_today {
+                                    mini_day_today
+                                } else {
+                                    mini_day_idle
+                                }
+                            }
+                            if cell.event_count > 0 {
+                                div { style: "w-1 h-1 rounded-full bg-primary" }
+                            } else {
+                                div { style: "w-1 h-1 rounded-full bg-transparent" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    on {
+        .PrevMonth -> { }
+        .NextMonth -> { }
+        .Today -> { }
+        .SelectDay(d, ymd) -> {
+            .last_selected = d
+        }
+    }
+}

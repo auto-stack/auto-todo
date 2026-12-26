@@ -1,5 +1,5 @@
-// front/types.at — Frontend-only view-model types (TreeRow / BoardRow / ListRow / GitTreeRow / LinkDisplayRow).
-// Backend contract types (WorkItem, ItemLink, BoardSummary, Git*, *Result) are imported from back.api.
+// front/types.at — Frontend view-model types and domain enums (TODO-010).
+// Pure data structs — zero Tailwind CSS class strings in state/models (autoui-style Rule 2).
 
 pub type GitTreeRow {
     stable_id str
@@ -13,15 +13,7 @@ pub type GitTreeRow {
     has_children bool
     is_open bool
     indent_style str
-    row_cls str
-}
-
-type PreferencesResult {
-    ok bool
-    err_code str
-    err_detail str
-    initial_view str
-    source str
+    is_selected bool
 }
 
 pub type LinkDisplayRow {
@@ -33,7 +25,7 @@ pub type LinkDisplayRow {
     label str
 }
 
-// 树行：label = 缩进 + 标题，path = 祖先面包屑（视图直接读字段，无下标）
+// 路线树行
 pub type TreeRow {
     id int
     label str
@@ -41,11 +33,15 @@ pub type TreeRow {
     depth int
     kind str
     kind_label str
-    kind_icon str
     status str
     status_label str
     due_date str
     priority str
+    project_name str
+    project_color str
+    tags_label str
+    checklist_label str
+    estimate_label str
     rollup_label str
     blocked_label str
     recurrence_label str
@@ -53,39 +49,202 @@ pub type TreeRow {
     child_label str
     has_children bool
     is_open bool
+    is_done bool
+    is_overdue bool
+    is_selected bool
+    is_checked bool
     indent_style str
-    row_cls str
 }
 
-// 看板行：col 为该行所属列，pos 为列内序号
+// 看板行
 pub type BoardRow {
     id int
     title str
     meta str
-    kind_icon str
     col str
     pos int
+    kind str
+    kind_label str
     due_label str
     priority str
+    project_name str
+    project_color str
+    tags_label str
+    checklist_label str
+    estimate_label str
     rollup_label str
     blocked_label str
     recurrence_label str
     notes str
     updated_at str
+    is_overdue bool
+    is_selected bool
 }
 
-// 清单行：group = next|done
+// 清单行（group = overdue | next | done）
 pub type ListRow {
     id int
     title str
     group str
-    kind_icon str
-    done_mark str
     parent_label str
     due_label str
     priority str
+    project_name str
+    project_color str
+    tags_label str
+    checklist_label str
+    estimate_label str
     rollup_label str
     blocked_label str
     recurrence_label str
     status_label str
+    is_done bool
+    is_overdue bool
+    is_selected bool
+    is_checked bool
+}
+
+// 项目健康度卡片行
+pub type ProjectCardRow {
+    id str
+    name str
+    color str
+    description str
+    total int
+    done int
+    open int
+    p0_count int
+    blocked_count int
+    pct int
+    pct_label str
+    progress_style str
+    is_active bool
+}
+
+// 概览聚焦任务行
+pub type OverviewTaskRow {
+    id int
+    title str
+    priority str
+    project_name str
+    project_color str
+    due_date str
+    status_label str
+    blocked_label str
+    checklist_label str
+    is_overdue bool
+    is_done bool
+    is_selected bool
+}
+
+// 日程月历格子行
+pub type CalGridCell {
+    label str
+    date str
+    ymd int
+    is_other_month bool
+    is_today bool
+    is_selected bool
+    task_count int
+    event_count int
+    total_count int
+    item1_title str
+    item1_kind str
+    item1_tag str
+    item2_title str
+    item2_kind str
+    item2_tag str
+    item3_title str
+    item3_kind str
+    item3_tag str
+    more_label str
+}
+
+// 选中日到期任务行（日程视图右侧）
+pub type DayTaskRow {
+    id int
+    title str
+    priority str
+    project_name str
+    status_label str
+    recurrence_label str
+    is_done bool
+    is_overdue bool
+}
+
+// 里程碑时间线 / 甘特行
+pub type TimelineRow {
+    id int
+    title str
+    kind str
+    kind_label str
+    status str
+    status_label str
+    priority str
+    project_name str
+    project_color str
+    start_label str
+    due_label str
+    range_label str
+    bar_style str
+    is_milestone bool
+    is_done bool
+    is_overdue bool
+    blocked_label str
+    rollup_label str
+    is_selected bool
+}
+
+// 迷你日历格子（匹配 calendarfp MiniCalendarWidget 契约）
+pub type MiniCalCellRow {
+    label str
+    date str
+    ymd int
+    is_other_month bool
+    is_today bool
+    is_selected bool
+    event_count int
+    week_num str
+}
+
+// 系统日历日程行（匹配 calendarfp FpCalendarAgendaPanel 契约）
+pub type AgendaEventRow {
+    id str
+    title str
+    time_label str
+    category str
+    category_label str
+    location str
+    recurrence_label str
+    all_day bool
+}
+
+
+// 自然语言智能录入解析结果（TODO-011）
+pub type SmartParsedTask {
+    title str
+    priority str
+    due_date str
+    tags str
+    estimate_min int
+    preview_label str
+}
+
+// 到期提醒收件箱行（TODO-011）
+pub type ReminderRow {
+    id int
+    title str
+    priority str
+    due_label str
+    remind_label str
+    is_overdue bool
+    project_name str
+}
+
+// 命令面板工作项快速跳转行（TODO-011）
+pub type CmdItemMatch {
+    id int
+    title str
+    meta str
+    priority str
 }

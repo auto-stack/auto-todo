@@ -1,0 +1,123 @@
+// calendar_proxy.at — AutoTodo → AutoCalendar 系统级日历服务代理（calendar.fpack/1）。
+//
+// 仅在服务端读取受管地址与凭据 env：
+//   * 服务基址：CALENDAR_FP_URL > 016_CALENDAR_DAEMON > CALENDAR_DAEMON > http://127.0.0.1:17821
+//   * 凭据：CALENDAR_FP_CRED（不落盘、不透传给前端）
+//   * 作用域：calendar:agenda
+//   * 就绪探针：POST /api/fp/v1/health 须返回 status="ok" 且 interface="calendar.fpack/1"
+//   * 严格 fail-closed：凭据缺失、地址非法或服务离线时显式返回结构化错误，不影响本地任务工作台。
+
+use auto.env
+use auto.json
+
+fn cal_base() str {
+    var u0 str = env.get("CALENDAR_FP_URL")
+    if u0 != "" {
+        return u0
+    }
+    var prod str = env.get("016_CALENDAR_DAEMON")
+    if prod != "" {
+        return prod
+    }
+    var ov str = env.get("CALENDAR_DAEMON")
+    if ov != "" {
+        return ov
+    }
+    return "http://127.0.0.1:17821"
+}
+
+fn cal_base_invalid(u str) bool {
+    var prefix str = "http://127.0.0.1:"
+    if u.starts_with(prefix) == false {
+        return true
+    }
+    var n int = u.len()
+    var p int = prefix.len()
+    if n <= p || n - p > 5 {
+        return true
+    }
+    var i int = p
+    for i < n {
+        var c int = u.char_at(i)
+        if c < 48 || c > 57 {
+            return true
+        }
+        i = i + 1
+    }
+    return false
+}
+
+fn cal_cred() str {
+    return env.get("CALENDAR_FP_CRED")
+}
+
+fn cal_empty_ev() str {
+    return "{\"id\":\"\",\"title\":\"\",\"start\":\"\",\"end\":\"\",\"notes\":\"\",\"all_day\":false,\"category\":\"work\",\"location\":\"\",\"recurrence\":\"\"}"
+}
+
+fn cal_err(code str, detail str) str {
+    return "{\"ok\":false,\"err_code\":" + json.encode(code) + ",\"err_detail\":" + json.encode(detail) + ",\"replayed\":false,\"rev\":0,\"event\":" + cal_empty_ev() + ",\"events\":[]}"
+}
+
+pub fn cal_check_health(raw str, sc int) str {
+    if sc == 0 {
+        return cal_err("service_unreachable", "未连接到 AutoCalendar 系统日历服务（可离线使用任务排程）")
+    }
+    if sc < 200 || sc >= 300 {
+        return cal_err("service_error", "AutoCalendar 服务返回错误状态")
+    }
+    var doc = json.parse(raw)
+    var st str = json.as_string(json.get(doc, "status"))
+    var iface str = json.as_string(json.get(doc, "interface"))
+    if st != "ok" || iface != "calendar.fpack/1" {
+        return cal_err("service_mismatch", "AutoCalendar 服务接口版本不匹配（需要 calendar.fpack/1）")
+    }
+    return ""
+}
+
+pub fn cal_finish(raw str, sc int) str {
+    if sc == 0 {
+        return cal_err("service_unreachable", "未连接到 AutoCalendar 系统日历服务")
+    }
+    if sc < 200 || sc >= 300 {
+        return cal_err("service_error", "AutoCalendar 服务返回错误状态")
+    }
+    var doc = json.parse(raw)
+    var ok_s str = json.encode(json.get(doc, "ok"))
+    var ec str = json.as_string(json.get(doc, "err_code"))
+    var ed str = json.as_string(json.get(doc, "err_detail"))
+    var rep_s str = json.encode(json.get(doc, "replayed"))
+    var rev int = json.as_int(json.get(doc, "rev"))
+    var ev_js str = json.encode(json.get(doc, "event"))
+    if ev_js == "null" || ev_js == "" {
+        ev_js = cal_empty_ev()
+    }
+    var evs_js str = json.encode(json.get(doc, "events"))
+    if evs_js == "null" || evs_js == "" {
+        evs_js = "[]"
+    }
+    return "{\"ok\":" + ok_s + ",\"err_code\":" + json.encode(ec) + ",\"err_detail\":" + json.encode(ed) + ",\"replayed\":" + rep_s + ",\"rev\":" + json.encode(rev) + ",\"event\":" + ev_js + ",\"events\":" + evs_js + "}"
+}
+
+pub fn cal_prepare(op str, from_date str, to_date str, date str, title str, start_time str, end_time str, category str, notes str, operation_id str) str {
+    var base str = cal_base()
+    if cal_base_invalid(base) {
+        return "{\"ready\":false,\"err_json\":" + json.encode(cal_err("service_invalid", "系统日历服务地址无效")) + "}"
+    }
+    var cred str = cal_cred()
+    if cred.trim() == "" {
+        return "{\"ready\":false,\"err_json\":" + json.encode(cal_err("permission_denied", "未配置 CALENDAR_FP_CRED 系统日历凭据")) + "}"
+    }
+    var scope str = "calendar:agenda"
+    var hurl str = base + "/api/fp/v1/health"
+    var url str = base + "/api/fp/v1/query-range"
+    var payload str = ""
+    if op == "range" {
+        url = base + "/api/fp/v1/query-range"
+        payload = "{\"cred\":" + json.encode(cred) + ",\"interface_version\":\"calendar.fpack/1\",\"scope\":" + json.encode(scope) + ",\"from_date\":" + json.encode(from_date) + ",\"to_date\":" + json.encode(to_date) + "}"
+    } else if op == "quick_create" {
+        url = base + "/api/fp/v1/quick-create"
+        payload = "{\"cred\":" + json.encode(cred) + ",\"interface_version\":\"calendar.fpack/1\",\"attempt_id\":" + json.encode(operation_id) + ",\"operation_id\":" + json.encode(operation_id) + ",\"scope\":" + json.encode(scope) + ",\"date\":" + json.encode(date) + ",\"title\":" + json.encode(title) + ",\"start_time\":" + json.encode(start_time) + ",\"end_time\":" + json.encode(end_time) + ",\"category\":" + json.encode(category) + ",\"notes\":" + json.encode(notes) + "}"
+    }
+    return "{\"ready\":true,\"health_url\":" + json.encode(hurl) + ",\"url\":" + json.encode(url) + ",\"payload\":" + json.encode(payload) + "}"
+}

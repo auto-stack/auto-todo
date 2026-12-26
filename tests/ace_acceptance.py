@@ -314,6 +314,116 @@ class AutoTodoAceAcceptanceTest(unittest.TestCase):
                 f"AUTO_UI_ENGINE=vm must be refused:\n{proc.stdout}\n{proc.stderr}",
             )
 
+    def test_pro_workbench_projects_checklists_views_and_themes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="auto_todo_pro_ace_") as tmp:
+            data_dir = pathlib.Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1. Create a project, create a work item, add a sub-checklist,
+            #    switch views (overview -> calendar), open settings & toggle dark mode
+            proc1, ev1 = run_ace_todo(
+                data_dir,
+                script=(
+                    "40:await-click:0:OpenNewProject,"
+                    "60:await-type:0:NewProjName:AutoOS Core,"
+                    "80:await-click:0:CreateProject,"
+                    "100:await-click:0:OpenCreator,"
+                    "120:await-type:0:NewTitle:Release Pro Workbench,"
+                    "140:await-click:0:CreateNew,"
+                    "170:await-click:0:SelectItem,"
+                    "190:await-type:0:ChecklistDraft:Verify calendar sync,"
+                    "210:await-click:0:ChecklistAdd,"
+                    "240:await-click:0:ToggleSettings,"
+                    "260:await-click:0:ToggleDarkMode"
+                ),
+                hold_ms=26000,
+            )
+            combined1 = proc1.stdout + "\n" + proc1.stderr
+            self.assertEqual(proc1.returncode, 0, f"Pro ACE run 1 failed:\n{combined1}")
+            self.assertNotIn("VM_SESSION_FATAL", combined1)
+            assert ev1 is not None
+            self.assertEqual(ev1.get("errors"), [])
+            st1 = package_states(ev1)
+            self.assertEqual(st1.get("st_load_err"), "", st1)
+            self.assertEqual(st1.get("st_action_err"), "", st1)
+            self.assertEqual(st1.get("st_n_total"), 1, st1)
+            self.assertIs(st1.get("st_dark_mode"), True, st1)
+
+            # Verify SQLite todo_projects + item_checklists + preferences.json persisted
+            db_path = data_dir / "todos.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                projs = conn.execute("SELECT name FROM todo_projects ORDER BY id").fetchall()
+                checks = conn.execute(
+                    "SELECT title, done FROM item_checklists ORDER BY id"
+                ).fetchall()
+            finally:
+                conn.close()
+            self.assertEqual(projs, [("AutoOS Core",)])
+            self.assertEqual(checks, [("Verify calendar sync", 0)])
+
+            prefs_path = data_dir / "preferences.json"
+            self.assertTrue(prefs_path.is_file(), "preferences.json must be written")
+            prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+            self.assertIs(prefs.get("dark_mode"), True, prefs)
+
+            # 2. Reopen and verify project, work item, and dark_mode preference restored
+            proc2, ev2 = run_ace_todo(data_dir, hold_ms=8000)
+            self.assertEqual(proc2.returncode, 0, proc2.stdout + "\n" + proc2.stderr)
+            assert ev2 is not None
+            self.assertEqual(ev2.get("errors"), [])
+            st2 = package_states(ev2)
+            self.assertEqual(st2.get("st_n_total"), 1, st2)
+            self.assertIs(st2.get("st_dark_mode"), True, st2)
+
+    def test_phase4_smart_capture_focus_and_saved_views(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="auto_todo_p4_ace_") as tmp:
+            data_dir = pathlib.Path(tmp) / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+
+            # 1. Use Command Palette natural-language smart capture, log +15m focus effort,
+            #    and save a custom filter view in SQLite
+            proc1, ev1 = run_ace_todo(
+                data_dir,
+                script=(
+                    "40:await-click:0:ToggleCmdPalette,"
+                    "60:await-type:0:CmdInput:明天 P0 #核心 2h 完成阶段四验收,"
+                    "80:await-click:0:CmdRunSmartCreate,"
+                    "120:await-click:0:LogFocusQuick,"
+                    "150:await-click:0:ToggleSaveViewForm,"
+                    "170:await-type:0:SaveViewName:核心冲刺视图,"
+                    "190:await-click:0:CommitSaveView"
+                ),
+                hold_ms=22000,
+            )
+            combined1 = proc1.stdout + "\n" + proc1.stderr
+            self.assertEqual(proc1.returncode, 0, f"Phase 4 ACE run 1 failed:\n{combined1}")
+            self.assertNotIn("VM_SESSION_FATAL", combined1)
+            assert ev1 is not None
+            self.assertEqual(ev1.get("errors"), [])
+            st1 = package_states(ev1)
+            self.assertEqual(st1.get("st_load_err"), "", st1)
+            self.assertEqual(st1.get("st_action_err"), "", st1)
+            self.assertEqual(st1.get("st_n_total"), 1, st1)
+
+            db_path = data_dir / "todos.db"
+            conn = sqlite3.connect(str(db_path))
+            try:
+                row = conn.execute(
+                    "SELECT title, priority, tags, estimate_min, actual_min FROM work_items"
+                ).fetchone()
+                svs = conn.execute("SELECT name FROM saved_views").fetchall()
+            finally:
+                conn.close()
+            self.assertIsNotNone(row)
+            assert row is not None
+            self.assertEqual(row[0], "完成阶段四验收")
+            self.assertEqual(row[1], "P0")
+            self.assertEqual(row[2], "核心")
+            self.assertEqual(row[3], 120)
+            self.assertGreaterEqual(row[4], 15)
+            self.assertEqual(svs, [("核心冲刺视图",)])
+
 
 if __name__ == "__main__":
     unittest.main()

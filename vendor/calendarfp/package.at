@@ -1,0 +1,4 @@
+name: "fpack"
+version: "0.1.0"
+namespace: "calendar"
+description: "CALENDAR-004 reusable calendar UI components (MiniCalendarWidget, MiniCalCell, FpCalendarAgendaPanel, FpAgendaEventRow)"

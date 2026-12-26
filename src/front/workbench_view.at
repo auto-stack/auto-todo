@@ -1,22 +1,13 @@
-// front/workbench_view.at — 工作台派生视图的纯函数（TODO-004 T-02）。
+// front/workbench_view.at — AutoTodo Pro 工作台派生视图纯函数（TODO-004..010）。
 //
-// 为什么单独成模块：VM 轨的 store 方法之间不能互相调用（实测
-// `Undefined variable: self`，见 Plan §10），因此派生逻辑不能留在 store
-// 的 .BuildX -> 处理器里。本模块与 auto-database/tree_util、auto-calendar/
-// calendar_util 同款：store `use` 这些纯函数，在 handler 内一次性算出
-// 物化行数组，视图只读字段（视图内不调函数——Plan 402）。
-//
-// VM 轨遍历纪律（PLAN-614 实证）：遍历**函数参数**列表要 while + 索引；
-// for-in 对参数列表会迭代零次。本模块统一 while + 索引。
-//
-// 参数命名纪律（TODO-004 实证）：形参不要与 store 字段同名
-// （items/links/expanded/scope/today/selected_id）。Vue 转译器会把函数体里的
-// 裸名当 store ref 改写成 `items.value`；实参是普通数组时运行期抛
-// `TypeError: Cannot read properties of undefined (reading 'value')`。
-// 故这里统一用 all_items / all_links / open_ids / scope_key / today_str。
+// 跨端纪律（Vue + ACE/VM）：
+//   * 参数名绝不与 WorkbenchStore 模型字段重名（all_items / all_links / all_projects / all_checklists）。
+//   * 列表参数遍历统一 while + 索引（PLAN-614 VM 规则）。
+//   * 视图零 CSS class 串写入数据对象（autoui-style Rule 2）。
+//   * 离散分支统一使用 `is` 模式匹配（autoui-style Rule 3）。
 
-use back.api: WorkItem, ItemLink, GitNode, GitLink
-use types: GitTreeRow, LinkDisplayRow, TreeRow, BoardRow, ListRow
+use back.api: WorkItem, ItemLink, TodoProject, ChecklistStep, GitNode, GitLink
+use types: GitTreeRow, LinkDisplayRow, TreeRow, BoardRow, ListRow, ProjectCardRow, OverviewTaskRow
 
 /// 关系标签：把与 id 相关的边渲染成「→ 标题、← 标题」。
 pub fn link_label(all_items []WorkItem, all_links []ItemLink, id int, kind str) str {
@@ -50,59 +41,155 @@ pub fn link_label(all_items []WorkItem, all_links []ItemLink, id int, kind str) 
     return out
 }
 
-/// 行内缩进（px 字符串，作为 inline style 生效——HTML 折叠行首空格，
-/// 且 Tailwind JIT 扫不到运行时拼出的类名）。
+/// 树行内缩进（inline CSS px，安全用于 HTML 与 VM）。
 pub fn indent_style(depth int) str {
-    if depth <= 0 {
-        return "padding-left: 4px"
-    }
-    if depth == 1 {
-        return "padding-left: 26px"
-    }
-    if depth == 2 {
-        return "padding-left: 48px"
-    }
-    if depth == 3 {
-        return "padding-left: 70px"
-    }
-    return "padding-left: 92px"
+    if depth <= 0 { return "padding-left: 4px" }
+    if depth == 1 { return "padding-left: 24px" }
+    if depth == 2 { return "padding-left: 44px" }
+    if depth == 3 { return "padding-left: 64px" }
+    return "padding-left: 84px"
 }
 
-/// 工作项类型的中文标签。
+/// 工作项类型中文标签。
 pub fn kind_label(k str) str {
-    if k == "goal" {
-        return "目标"
-    }
-    if k == "roadmap" {
-        return "路线图"
-    }
-    if k == "milestone" {
-        return "里程碑"
-    }
-    if k == "plan" {
-        return "Plan"
-    }
-    if k == "phase" {
-        return "Phase"
-    }
+    if k == "goal" { return "目标" }
+    if k == "roadmap" { return "路线图" }
+    if k == "milestone" { return "里程碑" }
+    if k == "plan" { return "Plan" }
+    if k == "phase" { return "Phase" }
     return "行动项"
 }
 
-/// 看板列的中文标签。
+/// 看板列中文标签。
 pub fn status_label(s str) str {
-    if s == "todo" {
-        return "待开始"
-    }
-    if s == "doing" {
-        return "进行中"
-    }
-    if s == "review" {
-        return "待复审"
-    }
+    if s == "todo" { return "待开始" }
+    if s == "doing" { return "进行中" }
+    if s == "review" { return "待复审" }
     return "已交付"
 }
 
-/// 在 all_items 中按 id 找下标；找不到返回 -1。
+/// 重复规则中文标签。
+pub fn recurrence_label(r str) str {
+    if r == "daily" { return "每天" }
+    if r == "weekdays" { return "工作日" }
+    if r == "weekly" { return "每周" }
+    if r == "monthly" { return "每月" }
+    return ""
+}
+
+/// 预估工时展示标签（分钟 → 30m / 1h / 2h / 1d）。
+pub fn estimate_label(mins int) str {
+    if mins <= 0 {
+        return ""
+    }
+    if mins >= 480 && mins % 480 == 0 {
+        var days int = mins / 480
+        return f"${days}d"
+    }
+    if mins >= 60 && mins % 60 == 0 {
+        var hrs int = mins / 60
+        return f"${hrs}h"
+    }
+    return f"${mins}m"
+}
+
+/// 归档结果标签（Git 只读计划板）。
+pub fn archive_outcome_label(outcome_key str) str {
+    if outcome_key == "delivered" { return "已交付" }
+    if outcome_key == "shelved" { return "已搁置" }
+    if outcome_key == "unknown" { return "历史结果未知" }
+    return ""
+}
+
+pub fn project_name_of(all_projects []TodoProject, pid str) str {
+    if pid == "" {
+        return ""
+    }
+    var i int = 0
+    while i < all_projects.len() {
+        if all_projects[i].id == pid {
+            return all_projects[i].name
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+pub fn project_color_of(all_projects []TodoProject, pid str) str {
+    if pid == "" {
+        return ""
+    }
+    var i int = 0
+    while i < all_projects.len() {
+        if all_projects[i].id == pid {
+            return all_projects[i].color
+        }
+        i = i + 1
+    }
+    return ""
+}
+
+pub fn checklist_summary_for(all_checklists []ChecklistStep, item_id int) str {
+    var total int = 0
+    var done int = 0
+    var i int = 0
+    while i < all_checklists.len() {
+        if all_checklists[i].item_id == item_id {
+            total = total + 1
+            if all_checklists[i].done {
+                done = done + 1
+            }
+        }
+        i = i + 1
+    }
+    if total == 0 {
+        return ""
+    }
+    return f"✓ ${done}/${total}"
+}
+
+pub fn checklists_for_item(all_checklists []ChecklistStep, item_id int) []ChecklistStep {
+    var out []ChecklistStep = []
+    var i int = 0
+    while i < all_checklists.len() {
+        if all_checklists[i].item_id == item_id {
+            out.push(ChecklistStep {
+                id: all_checklists[i].id,
+                item_id: all_checklists[i].item_id,
+                title: all_checklists[i].title,
+                done: all_checklists[i].done,
+                sort_order: all_checklists[i].sort_order,
+            })
+        }
+        i = i + 1
+    }
+    return out
+}
+
+pub fn tags_preview(raw_tags str) str {
+    var t str = raw_tags.trim()
+    if t == "" {
+        return ""
+    }
+    var parts = t.split(",")
+    var out str = ""
+    var i int = 0
+    var shown int = 0
+    while i < parts.len() && shown < 2 {
+        var p str = parts[i].trim()
+        if p != "" {
+            if out == "" {
+                out = f"#${p}"
+            } else {
+                out = f"${out} #${p}"
+            }
+            shown = shown + 1
+        }
+        i = i + 1
+    }
+    return out
+}
+
 pub fn index_of(all_items []WorkItem, id int) int {
     var found int = -1
     var i int = 0
@@ -115,7 +202,6 @@ pub fn index_of(all_items []WorkItem, id int) int {
     return found
 }
 
-/// 某项的父 id（找不到返回 0）。
 pub fn parent_of(all_items []WorkItem, id int) int {
     var p int = 0
     var i int = 0
@@ -128,7 +214,6 @@ pub fn parent_of(all_items []WorkItem, id int) int {
     return p
 }
 
-/// 某项的标题（找不到返回空串）。
 pub fn title_of(all_items []WorkItem, id int) str {
     var t str = ""
     if id > 0 {
@@ -143,7 +228,6 @@ pub fn title_of(all_items []WorkItem, id int) str {
     return t
 }
 
-/// 祖先面包屑（根在左，`›` 分隔）。
 pub fn path_of(all_items []WorkItem, id int) str {
     var parts str = ""
     var cur int = parent_of(all_items, id)
@@ -161,7 +245,6 @@ pub fn path_of(all_items []WorkItem, id int) str {
     return parts
 }
 
-/// 层级深度（顶层 = 0）。
 pub fn depth_of(all_items []WorkItem, id int) int {
     var depth int = 0
     var cur int = parent_of(all_items, id)
@@ -174,7 +257,6 @@ pub fn depth_of(all_items []WorkItem, id int) int {
     return depth
 }
 
-/// 子项数量。
 pub fn child_count(all_items []WorkItem, id int) int {
     var n int = 0
     var i int = 0
@@ -187,7 +269,6 @@ pub fn child_count(all_items []WorkItem, id int) int {
     return n
 }
 
-/// 已完成子项数量。
 pub fn child_done_count(all_items []WorkItem, id int) int {
     var n int = 0
     var i int = 0
@@ -200,7 +281,6 @@ pub fn child_done_count(all_items []WorkItem, id int) int {
     return n
 }
 
-/// 父项完成度聚合标签（如 "2/4 已交付"）。
 pub fn rollup_label(all_items []WorkItem, id int) str {
     var total int = child_count(all_items, id)
     if total == 0 {
@@ -210,7 +290,6 @@ pub fn rollup_label(all_items []WorkItem, id int) str {
     return f"${done}/${total} 已交付"
 }
 
-/// 依赖阻塞判定：存在尚未完成的 outgoing depends 目标。
 pub fn is_item_blocked(all_items []WorkItem, all_links []ItemLink, id int) bool {
     var i int = 0
     while i < all_links.len() {
@@ -225,7 +304,6 @@ pub fn is_item_blocked(all_items []WorkItem, all_links []ItemLink, id int) bool 
     return false
 }
 
-/// 阻塞徽章文本（"" 或 "阻塞"）。
 pub fn blocked_badge(all_items []WorkItem, all_links []ItemLink, id int) str {
     if is_item_blocked(all_items, all_links, id) {
         return "阻塞"
@@ -233,14 +311,6 @@ pub fn blocked_badge(all_items []WorkItem, all_links []ItemLink, id int) str {
     return ""
 }
 
-fn lower_ascii_cp(cp int) int {
-    if cp >= 65 && cp <= 90 {
-        return cp + 32
-    }
-    return cp
-}
-
-/// 大小写不敏感子串匹配（Vue/VM 双端纯 char_at 归一化，零平台差异）。
 pub fn str_contains_ci(hay str, needle str) bool {
     var nlen int = needle.len()
     if nlen == 0 {
@@ -286,20 +356,6 @@ pub fn str_contains_ci(hay str, needle str) bool {
     return false
 }
 
-/// 工作项重复规则的中文标签。
-pub fn recurrence_label(r str) str {
-    if r == "daily" {
-        return "每天"
-    }
-    if r == "weekly" {
-        return "每周"
-    }
-    if r == "monthly" {
-        return "每月"
-    }
-    return ""
-}
-
 fn parse_digits_f(s str, start int, count int) int {
     var digits str = "0123456789"
     var v int = 0
@@ -343,7 +399,6 @@ fn pad2_f(n int) str {
     return f"${n}"
 }
 
-/// 纯日期加法（Vue/VM 双端一致，不依赖平台 charAt/char_at 差异）。
 pub fn add_days_ymd_f(ymd str, delta int) str {
     if ymd.len() != 10 {
         return ""
@@ -375,25 +430,19 @@ pub fn add_days_ymd_f(ymd str, delta int) str {
     return f"${y}-${mm}-${dd}"
 }
 
-/// 范围判定：all / inbox（无父行动项）/ today（到期于今日或更早未完成）/ upcoming（未来 7 天未完成）。
-pub fn in_scope(it WorkItem, scope_key str, today_str str) bool {
+/// 范围判定（兼容 TODO-004/007/008 并扩展 high_priority / completed 与项目过滤）。
+pub fn in_scope(it WorkItem, scope_key str, today_str str, proj_filter str) bool {
+    if it.board_id != "" {
+        return false
+    }
+    if proj_filter != "" && it.project_id != proj_filter {
+        return false
+    }
     if scope_key == "inbox" {
-        if it.kind != "action" {
-            return false
-        }
-        if it.parent_id != 0 {
-            return false
-        }
-        return true
+        return it.kind == "action" && it.parent_id == 0
     }
     if scope_key == "today" {
-        if it.status == "done" {
-            return false
-        }
-        if it.due_date == "" {
-            return false
-        }
-        return it.due_date <= today_str
+        return it.status != "done" && it.due_date != "" && today_str != "" && it.due_date <= today_str
     }
     if scope_key == "upcoming" {
         if it.status == "done" || it.due_date == "" || today_str == "" {
@@ -405,38 +454,36 @@ pub fn in_scope(it WorkItem, scope_key str, today_str str) bool {
         }
         return it.due_date >= today_str && it.due_date <= end7
     }
+    if scope_key == "high_priority" {
+        return it.status != "done" && (it.priority == "P0" || it.priority == "P1")
+    }
+    if scope_key == "completed" {
+        return it.status == "done"
+    }
     return true
 }
 
-/// 搜索与筛选判定（all|open|done|blocked|overdue）。
-pub fn matches_query_and_filter(all_items []WorkItem, all_links []ItemLink, it WorkItem, query_str str, filter_key str, today_str str) bool {
+/// 搜索与筛选判定（all|open|done|blocked|overdue|p0|p1）。
+pub fn matches_query_and_filter(all_items []WorkItem, all_links []ItemLink, all_projects []TodoProject, it WorkItem, query_str str, filter_key str, today_str str) bool {
     if query_str != "" {
         var m1 bool = str_contains_ci(it.title, query_str)
         var m2 bool = str_contains_ci(it.notes, query_str)
         var m3 bool = str_contains_ci(it.source_ref, query_str)
-        if m1 == false && m2 == false && m3 == false {
+        var m4 bool = str_contains_ci(it.tags, query_str)
+        var m5 bool = str_contains_ci(project_name_of(all_projects, it.project_id), query_str)
+        if m1 == false && m2 == false && m3 == false && m4 == false && m5 == false {
             return false
         }
     }
-    if filter_key == "open" {
-        return it.status != "done"
-    }
-    if filter_key == "done" {
-        return it.status == "done"
-    }
-    if filter_key == "blocked" {
-        return is_item_blocked(all_items, all_links, it.id)
-    }
-    if filter_key == "overdue" {
-        if it.status == "done" || it.due_date == "" || today_str == "" {
-            return false
-        }
-        return it.due_date < today_str
-    }
+    if filter_key == "open" { return it.status != "done" }
+    if filter_key == "done" { return it.status == "done" }
+    if filter_key == "blocked" { return is_item_blocked(all_items, all_links, it.id) }
+    if filter_key == "overdue" { return it.status != "done" && it.due_date != "" && today_str != "" && it.due_date < today_str }
+    if filter_key == "p0" { return it.priority == "P0" }
+    if filter_key == "p1" { return it.priority == "P1" }
     return true
 }
 
-/// 详情面板交互关系行列表。
 pub fn link_rows_for(all_items []WorkItem, all_links []ItemLink, item_id int) []LinkDisplayRow {
     var out []LinkDisplayRow = []
     var i int = 0
@@ -452,48 +499,53 @@ pub fn link_rows_for(all_items []WorkItem, all_links []ItemLink, item_id int) []
         }
         if other > 0 {
             var t str = title_of(all_items, other)
-            var kl str = "贡献"
-            if all_links[i].kind == "depends" {
-                kl = "依赖"
-            }
-            var row LinkDisplayRow = LinkDisplayRow {
+            var kl str = if all_links[i].kind == "depends" { "依赖" } else { "贡献" }
+            out.push(LinkDisplayRow {
                 id: all_links[i].id,
                 kind: all_links[i].kind,
                 kind_label: kl,
                 arrow: arrow,
                 target_title: t,
                 label: f"${kl} ${arrow}${t}",
-            }
-            out.push(row)
+            })
         }
         i = i + 1
     }
     return out
 }
 
-/// 可关联的原生候选工作项（排除自身与看板卡）。
+fn clone_work_item(w WorkItem) WorkItem {
+    return WorkItem {
+        id: w.id,
+        kind: w.kind,
+        title: w.title,
+        status: w.status,
+        parent_id: w.parent_id,
+        due_date: w.due_date,
+        sort_order: w.sort_order,
+        source_ref: w.source_ref,
+        notes: w.notes,
+        rev: w.rev,
+        priority: w.priority,
+        board_id: w.board_id,
+        updated_at: w.updated_at,
+        recurrence: w.recurrence,
+        next_occurrence_id: w.next_occurrence_id,
+        project_id: w.project_id,
+        start_date: w.start_date,
+        tags: w.tags,
+        estimate_min: w.estimate_min,
+        actual_min: w.actual_min,
+        remind_at: w.remind_at,
+    }
+}
+
 pub fn link_candidates_for(all_items []WorkItem, item_id int) []WorkItem {
     var out []WorkItem = []
     var i int = 0
     while i < all_items.len() {
         if all_items[i].id != item_id && all_items[i].board_id == "" {
-            out.push(WorkItem {
-                id: all_items[i].id,
-                kind: all_items[i].kind,
-                title: all_items[i].title,
-                status: all_items[i].status,
-                parent_id: all_items[i].parent_id,
-                due_date: all_items[i].due_date,
-                sort_order: all_items[i].sort_order,
-                source_ref: all_items[i].source_ref,
-                notes: all_items[i].notes,
-                rev: all_items[i].rev,
-                priority: all_items[i].priority,
-                board_id: all_items[i].board_id,
-                updated_at: all_items[i].updated_at,
-                recurrence: all_items[i].recurrence,
-                next_occurrence_id: all_items[i].next_occurrence_id,
-            })
+            out.push(clone_work_item(all_items[i]))
         }
         i = i + 1
     }
@@ -516,36 +568,18 @@ fn is_descendant_or_self(all_items []WorkItem, node_id int, target_id int) bool 
     return false
 }
 
-/// 可选上级工作项（排除自身、后代与看板卡）。
 pub fn parent_candidates_for(all_items []WorkItem, item_id int) []WorkItem {
     var out []WorkItem = []
     var i int = 0
     while i < all_items.len() {
         if all_items[i].board_id == "" && is_descendant_or_self(all_items, all_items[i].id, item_id) == false {
-            out.push(WorkItem {
-                id: all_items[i].id,
-                kind: all_items[i].kind,
-                title: all_items[i].title,
-                status: all_items[i].status,
-                parent_id: all_items[i].parent_id,
-                due_date: all_items[i].due_date,
-                sort_order: all_items[i].sort_order,
-                source_ref: all_items[i].source_ref,
-                notes: all_items[i].notes,
-                rev: all_items[i].rev,
-                priority: all_items[i].priority,
-                board_id: all_items[i].board_id,
-                updated_at: all_items[i].updated_at,
-                recurrence: all_items[i].recurrence,
-                next_occurrence_id: all_items[i].next_occurrence_id,
-            })
+            out.push(clone_work_item(all_items[i]))
         }
         i = i + 1
     }
     return out
 }
 
-/// 升序 id 表（选择排序；.at 无 sort 原语）。
 pub fn ids_ascending(all_items []WorkItem) []int {
     var out []int = []
     var used []int = []
@@ -566,11 +600,9 @@ pub fn ids_ascending(all_items []WorkItem) []int {
                 u = u + 1
             }
             if skip == false {
-                if found == false {
+                if found == false || it_id < best {
                     best = it_id
                     found = true
-                } else if it_id < best {
-                    best = it_id
                 }
             }
             i = i + 1
@@ -584,8 +616,8 @@ pub fn ids_ascending(all_items []WorkItem) []int {
     return out
 }
 
-/// 树行派生：按 id 升序、父先于子；未展开的子树不产出。
-pub fn build_tree(all_items []WorkItem, all_links []ItemLink, open_ids []int, scope_key str, today_str str, selected_id_in int, query_str str, filter_key str) []TreeRow {
+/// 路线树行派生。
+pub fn build_tree(all_items []WorkItem, all_links []ItemLink, all_projects []TodoProject, all_checklists []ChecklistStep, open_ids []int, scope_key str, proj_filter str, today_str str, selected_id_in int, query_str str, filter_key str) []TreeRow {
     var order []int = ids_ascending(all_items)
     var rows []TreeRow = []
     var emitted []int = []
@@ -627,38 +659,44 @@ pub fn build_tree(all_items []WorkItem, all_links []ItemLink, open_ids []int, sc
                             }
                             x = x + 1
                         }
-                        if pe && (px || query_str != "" || filter_key != "all") {
+                        if pe && (px || query_str != "" || filter_key != "all" || proj_filter != "") {
                             ready = true
                         }
                     }
                     if ready {
+                        var it = all_items[idx]
                         var depth int = depth_of(all_items, it_id)
                         var kids int = child_count(all_items, it_id)
-                        var row_cls str = "py-1.5 pr-2 gap-2 rounded-md hover:bg-accent/50"
-                        if it_id == selected_id_in {
-                            row_cls = "py-1.5 pr-2 gap-2 rounded-md bg-primary/10"
-                        }
+                        var is_dn bool = it.status == "done"
+                        var is_ov bool = is_dn == false && it.due_date != "" && today_str != "" && it.due_date < today_str
                         var tr TreeRow = TreeRow {
                             id: it_id,
-                            label: all_items[idx].title,
+                            label: it.title,
                             path: path_of(all_items, it_id),
                             depth: depth,
-                            kind: all_items[idx].kind,
-                            kind_label: kind_label(all_items[idx].kind),
-                            kind_icon: "",
-                            status: all_items[idx].status,
-                            status_label: status_label(all_items[idx].status),
-                            due_date: all_items[idx].due_date,
-                            priority: all_items[idx].priority,
+                            kind: it.kind,
+                            kind_label: kind_label(it.kind),
+                            status: it.status,
+                            status_label: status_label(it.status),
+                            due_date: it.due_date,
+                            priority: it.priority,
+                            project_name: project_name_of(all_projects, it.project_id),
+                            project_color: project_color_of(all_projects, it.project_id),
+                            tags_label: tags_preview(it.tags),
+                            checklist_label: checklist_summary_for(all_checklists, it_id),
+                            estimate_label: estimate_label(it.estimate_min),
                             rollup_label: rollup_label(all_items, it_id),
                             blocked_label: blocked_badge(all_items, all_links, it_id),
-                            recurrence_label: recurrence_label(all_items[idx].recurrence),
+                            recurrence_label: recurrence_label(it.recurrence),
                             chevron: "·",
                             child_label: "",
                             has_children: false,
                             is_open: false,
+                            is_done: is_dn,
+                            is_overdue: is_ov,
+                            is_selected: it_id == selected_id_in,
+                            is_checked: false,
                             indent_style: indent_style(depth),
-                            row_cls: row_cls,
                         }
                         if kids > 0 {
                             tr.has_children = true
@@ -678,7 +716,7 @@ pub fn build_tree(all_items []WorkItem, all_links []ItemLink, open_ids []int, sc
                             }
                             tr.child_label = f"${kids} 子项"
                         }
-                        if in_scope(all_items[idx], scope_key, today_str) && matches_query_and_filter(all_items, all_links, all_items[idx], query_str, filter_key, today_str) {
+                        if in_scope(it, scope_key, today_str, proj_filter) && matches_query_and_filter(all_items, all_links, all_projects, it, query_str, filter_key, today_str) {
                             rows.push(tr)
                         }
                         emitted.push(it_id)
@@ -693,8 +731,8 @@ pub fn build_tree(all_items []WorkItem, all_links []ItemLink, open_ids []int, sc
     return rows
 }
 
-/// 看板行派生（列内序号 pos；列计数由调用方按 rows 统计）。
-pub fn build_board(all_items []WorkItem, all_links []ItemLink, scope_key str, today_str str, query_str str, filter_key str) []BoardRow {
+/// 看板行派生。
+pub fn build_board(all_items []WorkItem, all_links []ItemLink, all_projects []TodoProject, all_checklists []ChecklistStep, scope_key str, proj_filter str, today_str str, selected_id_in int, query_str str, filter_key str) []BoardRow {
     var rows []BoardRow = []
     var n_todo int = 0
     var n_doing int = 0
@@ -702,140 +740,237 @@ pub fn build_board(all_items []WorkItem, all_links []ItemLink, scope_key str, to
     var n_done int = 0
     var i int = 0
     while i < all_items.len() {
-        if in_scope(all_items[i], scope_key, today_str) && matches_query_and_filter(all_items, all_links, all_items[i], query_str, filter_key, today_str) {
+        var it = all_items[i]
+        if in_scope(it, scope_key, today_str, proj_filter) && matches_query_and_filter(all_items, all_links, all_projects, it, query_str, filter_key, today_str) {
             var pos int = 0
-            if all_items[i].status == "todo" {
+            if it.status == "todo" {
                 pos = n_todo
                 n_todo = n_todo + 1
-            } else if all_items[i].status == "doing" {
+            } else if it.status == "doing" {
                 pos = n_doing
                 n_doing = n_doing + 1
-            } else if all_items[i].status == "review" {
+            } else if it.status == "review" {
                 pos = n_review
                 n_review = n_review + 1
             } else {
                 pos = n_done
                 n_done = n_done + 1
             }
-            var it_id int = all_items[i].id
-            var b BoardRow = BoardRow {
+            var it_id int = it.id
+            var is_ov bool = it.status != "done" && it.due_date != "" && today_str != "" && it.due_date < today_str
+            rows.push(BoardRow {
                 id: it_id,
-                title: all_items[i].title,
-                meta: status_label(all_items[i].status),
-                kind_icon: "",
-                col: all_items[i].status,
+                title: it.title,
+                meta: status_label(it.status),
+                col: it.status,
                 pos: pos,
-                due_label: all_items[i].due_date,
-                priority: all_items[i].priority,
+                kind: it.kind,
+                kind_label: kind_label(it.kind),
+                due_label: it.due_date,
+                priority: it.priority,
+                project_name: project_name_of(all_projects, it.project_id),
+                project_color: project_color_of(all_projects, it.project_id),
+                tags_label: tags_preview(it.tags),
+                checklist_label: checklist_summary_for(all_checklists, it_id),
+                estimate_label: estimate_label(it.estimate_min),
                 rollup_label: rollup_label(all_items, it_id),
                 blocked_label: blocked_badge(all_items, all_links, it_id),
-                recurrence_label: recurrence_label(all_items[i].recurrence),
-                notes: all_items[i].notes,
-                updated_at: all_items[i].updated_at,
-            }
-            rows.push(b)
+                recurrence_label: recurrence_label(it.recurrence),
+                notes: it.notes,
+                updated_at: it.updated_at,
+                is_overdue: is_ov,
+                is_selected: it_id == selected_id_in,
+            })
         }
         i = i + 1
     }
     return rows
 }
 
-/// 清单行派生（next / done 两组）。
-pub fn build_list(all_items []WorkItem, all_links []ItemLink, scope_key str, today_str str, query_str str, filter_key str) []ListRow {
+/// GTD 清单行派生（overdue / next / done 三组）。
+pub fn build_list(all_items []WorkItem, all_links []ItemLink, all_projects []TodoProject, all_checklists []ChecklistStep, scope_key str, proj_filter str, today_str str, selected_id_in int, query_str str, filter_key str) []ListRow {
     var rows []ListRow = []
     var i int = 0
     while i < all_items.len() {
-        if in_scope(all_items[i], scope_key, today_str) && matches_query_and_filter(all_items, all_links, all_items[i], query_str, filter_key, today_str) {
-            var group str = "next"
-            var dm str = ""
-            if all_items[i].status == "done" {
-                group = "done"
-                dm = "✓"
+        var it = all_items[i]
+        if in_scope(it, scope_key, today_str, proj_filter) && matches_query_and_filter(all_items, all_links, all_projects, it, query_str, filter_key, today_str) {
+            var is_dn bool = it.status == "done"
+            var is_ov bool = is_dn == false && it.due_date != "" && today_str != "" && it.due_date < today_str
+            var grp str = "next"
+            if is_dn {
+                grp = "done"
+            } else if is_ov {
+                grp = "overdue"
             }
             var parent_label str = "独立行动"
-            var ptitle str = title_of(all_items, all_items[i].parent_id)
+            var ptitle str = title_of(all_items, it.parent_id)
             if ptitle != "" {
                 parent_label = ptitle
             }
-            var it_id int = all_items[i].id
-            var lr ListRow = ListRow {
+            var it_id int = it.id
+            rows.push(ListRow {
                 id: it_id,
-                title: all_items[i].title,
-                group: group,
-                kind_icon: "",
-                done_mark: dm,
+                title: it.title,
+                group: grp,
                 parent_label: parent_label,
-                due_label: all_items[i].due_date,
-                priority: all_items[i].priority,
+                due_label: it.due_date,
+                priority: it.priority,
+                project_name: project_name_of(all_projects, it.project_id),
+                project_color: project_color_of(all_projects, it.project_id),
+                tags_label: tags_preview(it.tags),
+                checklist_label: checklist_summary_for(all_checklists, it_id),
+                estimate_label: estimate_label(it.estimate_min),
                 rollup_label: rollup_label(all_items, it_id),
                 blocked_label: blocked_badge(all_items, all_links, it_id),
-                recurrence_label: recurrence_label(all_items[i].recurrence),
-                status_label: status_label(all_items[i].status),
-            }
-            rows.push(lr)
+                recurrence_label: recurrence_label(it.recurrence),
+                status_label: status_label(it.status),
+                is_done: is_dn,
+                is_overdue: is_ov,
+                is_selected: it_id == selected_id_in,
+                is_checked: false,
+            })
         }
         i = i + 1
     }
     return rows
 }
 
+/// 概览页今日聚焦与高优待办（最多前 8 条未完成重点项）。
+pub fn build_overview_tasks(all_items []WorkItem, all_links []ItemLink, all_projects []TodoProject, all_checklists []ChecklistStep, today_str str, proj_filter str, selected_id_in int) []OverviewTaskRow {
+    var out []OverviewTaskRow = []
+    var i int = 0
+    while i < all_items.len() {
+        var it = all_items[i]
+        var proj_ok bool = proj_filter == "" || it.project_id == proj_filter
+        if it.board_id == "" && proj_ok && it.status != "done" {
+            var is_ov bool = it.due_date != "" && today_str != "" && it.due_date < today_str
+            var is_due_today bool = it.due_date != "" && today_str != "" && it.due_date <= today_str
+            var is_focus bool = is_due_today || it.priority == "P0" || it.priority == "P1" || it.status == "doing"
+            if is_focus && out.len() < 8 {
+                out.push(OverviewTaskRow {
+                    id: it.id,
+                    title: it.title,
+                    priority: it.priority,
+                    project_name: project_name_of(all_projects, it.project_id),
+                    project_color: project_color_of(all_projects, it.project_id),
+                    due_date: it.due_date,
+                    status_label: status_label(it.status),
+                    blocked_label: blocked_badge(all_items, all_links, it.id),
+                    checklist_label: checklist_summary_for(all_checklists, it.id),
+                    is_overdue: is_ov,
+                    is_done: false,
+                    is_selected: it.id == selected_id_in,
+                })
+            }
+        }
+        i = i + 1
+    }
+    return out
+}
+
+/// 项目健康度卡片列表（含完成率、P0/P1、阻塞计数）。
+pub fn build_project_cards(all_projects []TodoProject, all_items []WorkItem, all_links []ItemLink, active_proj str) []ProjectCardRow {
+    var out []ProjectCardRow = []
+    var i int = 0
+    while i < all_projects.len() {
+        var pr = all_projects[i]
+        if pr.archived == false {
+            var total int = 0
+            var done int = 0
+            var p0 int = 0
+            var blk int = 0
+            var j int = 0
+            while j < all_items.len() {
+                var it = all_items[j]
+                if it.board_id == "" && it.project_id == pr.id {
+                    total = total + 1
+                    if it.status == "done" {
+                        done = done + 1
+                    } else {
+                        if it.priority == "P0" || it.priority == "P1" {
+                            p0 = p0 + 1
+                        }
+                        if is_item_blocked(all_items, all_links, it.id) {
+                            blk = blk + 1
+                        }
+                    }
+                }
+                j = j + 1
+            }
+            var pct int = 0
+            if total > 0 {
+                pct = (done * 100) / total
+            }
+            out.push(ProjectCardRow {
+                id: pr.id,
+                name: pr.name,
+                color: pr.color,
+                description: pr.description,
+                total: total,
+                done: done,
+                open: total - done,
+                p0_count: p0,
+                blocked_count: blk,
+                pct: pct,
+                pct_label: f"${pct}%",
+                progress_style: f"width: ${pct}%",
+                is_active: pr.id == active_proj,
+            })
+        }
+        i = i + 1
+    }
+    return out
+}
+
 /// 原生手动板行派生（按 board_key 过滤，三列 todo/doing/done）。
-pub fn build_manual_board(all_items []WorkItem, board_key str) []BoardRow {
+pub fn build_manual_board(all_items []WorkItem, board_key str, selected_id_in int) []BoardRow {
     var rows []BoardRow = []
     var n_todo int = 0
     var n_doing int = 0
     var n_done int = 0
     var i int = 0
     while i < all_items.len() {
-        if all_items[i].board_id == board_key {
+        var it = all_items[i]
+        if it.board_id == board_key {
             var pos int = 0
-            if all_items[i].status == "todo" {
+            if it.status == "todo" {
                 pos = n_todo
                 n_todo = n_todo + 1
-            } else if all_items[i].status == "doing" {
+            } else if it.status == "doing" {
                 pos = n_doing
                 n_doing = n_doing + 1
             } else {
                 pos = n_done
                 n_done = n_done + 1
             }
-            var pri str = all_items[i].priority
-            if pri == "" {
-                pri = "P2"
-            }
-            var b BoardRow = BoardRow {
-                id: all_items[i].id,
-                title: all_items[i].title,
-                meta: status_label(all_items[i].status),
-                kind_icon: "",
-                col: all_items[i].status,
+            var pri str = if it.priority == "" { "P2" } else { it.priority }
+            rows.push(BoardRow {
+                id: it.id,
+                title: it.title,
+                meta: status_label(it.status),
+                col: it.status,
                 pos: pos,
-                due_label: all_items[i].due_date,
+                kind: it.kind,
+                kind_label: kind_label(it.kind),
+                due_label: it.due_date,
                 priority: pri,
+                project_name: "",
+                project_color: "",
+                tags_label: "",
+                checklist_label: "",
+                estimate_label: "",
                 rollup_label: "",
                 blocked_label: "",
                 recurrence_label: "",
-                notes: all_items[i].notes,
-                updated_at: all_items[i].updated_at,
-            }
-            rows.push(b)
+                notes: it.notes,
+                updated_at: it.updated_at,
+                is_overdue: false,
+                is_selected: it.id == selected_id_in,
+            })
         }
         i = i + 1
     }
     return rows
-}
-
-pub fn archive_outcome_label(outcome_key str) str {
-    if outcome_key == "delivered" {
-        return "已交付"
-    }
-    if outcome_key == "shelved" {
-        return "已搁置"
-    }
-    if outcome_key == "unknown" {
-        return "历史结果未知"
-    }
-    return ""
 }
 
 fn git_str_in(xs []str, val str) bool {
@@ -883,7 +1018,6 @@ fn git_depth_of(nodes_in []GitNode, sid str) int {
     return depth
 }
 
-/// Git 只读路线树派生：按父子层级展开，仅投影显式节点。
 pub fn build_git_tree(nodes_in []GitNode, open_keys []str, sel_key str) []GitTreeRow {
     var rows []GitTreeRow = []
     var emitted []str = []
@@ -905,13 +1039,7 @@ pub fn build_git_tree(nodes_in []GitNode, open_keys []str, sel_key str) []GitTre
                 }
                 if ready {
                     var d int = git_depth_of(nodes_in, nd_id)
-                    var has_kids bool = git_has_children(nodes_in, nd_id)
-                    var is_open bool = git_str_in(open_keys, nd_id)
-                    var rcls str = "py-1.5 pr-2 gap-2 rounded-md hover:bg-accent/50"
-                    if nd_id == sel_key {
-                        rcls = "py-1.5 pr-2 gap-2 rounded-md bg-primary/10"
-                    }
-                    var row GitTreeRow = GitTreeRow {
+                    rows.push(GitTreeRow {
                         stable_id: nd_id,
                         label: nodes_in[i].title,
                         kind: nodes_in[i].kind,
@@ -920,12 +1048,11 @@ pub fn build_git_tree(nodes_in []GitNode, open_keys []str, sel_key str) []GitTre
                         progress: nodes_in[i].progress,
                         rel_path: nodes_in[i].rel_path,
                         depth: d,
-                        has_children: has_kids,
-                        is_open: is_open,
+                        has_children: git_has_children(nodes_in, nd_id),
+                        is_open: git_str_in(open_keys, nd_id),
                         indent_style: indent_style(d),
-                        row_cls: rcls,
-                    }
-                    rows.push(row)
+                        is_selected: nd_id == sel_key,
+                    })
                     emitted.push(nd_id)
                     progress = true
                 }
@@ -937,7 +1064,6 @@ pub fn build_git_tree(nodes_in []GitNode, open_keys []str, sel_key str) []GitTre
     return rows
 }
 
-/// Git 依赖与贡献标签。
 pub fn git_dep_label(nodes_in []GitNode, links_in []GitLink, target_key str) str {
     var out str = ""
     var i int = 0
@@ -972,4 +1098,41 @@ pub fn git_dep_label(nodes_in []GitNode, links_in []GitLink, target_key str) str
         return "无"
     }
     return out
+}
+
+/// 统一工作区 KPI 计数（inbox|today|upcoming|high_priority|overdue|blocked|done|total|doing）。
+pub fn stat_count(all_items []WorkItem, all_links []ItemLink, today_str str, metric str) int {
+    var cnt int = 0
+    var i int = 0
+    while i < all_items.len() {
+        var it = all_items[i]
+        if it.board_id == "" {
+            if metric == "total" {
+                cnt = cnt + 1
+            } else if metric == "done" {
+                if it.status == "done" { cnt = cnt + 1 }
+            } else if metric == "doing" {
+                if it.status == "doing" { cnt = cnt + 1 }
+            } else if metric == "inbox" {
+                if it.kind == "action" && it.parent_id == 0 { cnt = cnt + 1 }
+            } else if metric == "today" {
+                if it.status != "done" && it.due_date != "" && today_str != "" && it.due_date <= today_str { cnt = cnt + 1 }
+            } else if metric == "upcoming" {
+                if it.status != "done" && it.due_date != "" && today_str != "" {
+                    var end7 str = add_days_ymd_f(today_str, 7)
+                    if end7 != "" && it.due_date >= today_str && it.due_date <= end7 {
+                        cnt = cnt + 1
+                    }
+                }
+            } else if metric == "high_priority" {
+                if it.status != "done" && (it.priority == "P0" || it.priority == "P1") { cnt = cnt + 1 }
+            } else if metric == "overdue" {
+                if it.status != "done" && it.due_date != "" && today_str != "" && it.due_date < today_str { cnt = cnt + 1 }
+            } else if metric == "blocked" {
+                if it.status != "done" && is_item_blocked(all_items, all_links, it.id) { cnt = cnt + 1 }
+            }
+        }
+        i = i + 1
+    }
+    return cnt
 }

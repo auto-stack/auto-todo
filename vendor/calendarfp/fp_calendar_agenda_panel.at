@@ -1,0 +1,120 @@
+// fp_calendar_agenda_panel.at — 可嵌入跨应用当日日程面板（calendarfp 0.1.0 / CALENDAR-004）。
+//
+// 纯 props/回调驱动：零 store、零网络依赖，宿主持有草稿与状态；
+// 镜像 workitemsfp.FpScheduleTasksPanel，严格 fail-closed 隔离服务故障。
+
+// FpAgendaEventRow row shape (Obj literal / record):
+//   { id: str, title: str, time_label: str, category: str,
+//     category_label: str, location: str, recurrence_label: str, all_day: bool }
+
+style fp_badge_primary = "text-[11px] px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium shrink-0"
+style fp_badge_muted = "text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground font-medium shrink-0"
+
+widget FpCalendarAgendaPanel (date_label: str, draft_title: str, events: List, loading: bool, error_msg: str, on_draft_edit: msg, on_quick_create: msg, on_select_event: msg, on_open_calendar: msg, on_retry: msg) {
+    msg { DraftEdit(str), QuickCreate, SelectEvent(str), OpenCalendar, Retry }
+
+    model {
+        var last_draft str = ""
+    }
+
+    view {
+        col {
+            style: "w-full items-stretch gap-2 pt-3 border-t border-border"
+
+            row {
+                style: "w-full items-center justify-between gap-2"
+                row {
+                    style: "items-center gap-1.5 w-auto"
+                    icon (name: "calendar", size: 14, style: "text-primary")
+                    text f"${.date_label} 的日程" { style: "text-xs font-semibold text-foreground uppercase tracking-wider" }
+                }
+                button {
+                    onclick: .OpenCalendar
+                    variant: "ghost"
+                    style: "h-6 w-auto px-2 rounded text-xs text-primary hover:bg-primary/10 transition-colors"
+                    text "打开日历" { style: "text-xs" }
+                }
+            }
+
+            if .error_msg != "" {
+                row {
+                    style: "w-full items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-destructive/30 bg-destructive/10"
+                    text .error_msg { style: "text-xs text-destructive flex-1" }
+                    button {
+                        onclick: .Retry
+                        style: "h-6 w-auto border border-border px-2 rounded bg-background text-xs text-foreground"
+                        text "重试" { style: "text-xs" }
+                    }
+                }
+            }
+
+            row {
+                style: "w-full items-center gap-2"
+                input {
+                    value: .draft_title
+                    oninput: .DraftEdit
+                    onenter: .QuickCreate
+                    placeholder: "快速添加当日日程…"
+                    style: "flex-1 h-8 rounded-md border border-border bg-background px-2.5 text-xs text-foreground outline-none focus:ring-1 focus:ring-primary"
+                }
+                button {
+                    onclick: .QuickCreate
+                    style: "h-8 w-auto border-0 px-3 rounded-md bg-primary text-primary-foreground text-xs font-medium hover:bg-primary/90 transition-colors"
+                    text "添加" { style: "text-xs" }
+                }
+            }
+
+            if .loading {
+                text "正在同步日程…" { style: "text-xs text-muted-foreground" }
+            }
+
+            if .events.len() == 0 {
+                text "当日暂无安排" { style: "text-xs text-muted-foreground py-1" }
+            } else {
+                col {
+                    style: "w-full items-stretch gap-1.5"
+                    for ev in .events {
+                        row {
+                            key: ev.id
+                            style: "w-full items-center justify-between gap-2 px-2.5 py-2 rounded-lg border border-border bg-card hover:border-primary/40 transition-colors"
+                            col {
+                                style: "flex-1 min-w-0 gap-0.5"
+                                row {
+                                    style: "items-center gap-1.5 min-w-0"
+                                    text ev.time_label { style: fp_badge_primary }
+                                    text ev.title { style: "text-xs font-medium text-foreground truncate flex-1" }
+                                }
+                                row {
+                                    style: "items-center gap-1.5"
+                                    text ev.category_label { style: fp_badge_muted }
+                                    if ev.location != "" {
+                                        text ev.location { style: "text-[11px] text-muted-foreground truncate" }
+                                    }
+                                    if ev.recurrence_label != "" {
+                                        text ev.recurrence_label { style: fp_badge_primary }
+                                    }
+                                }
+                            }
+                            button {
+                                onclick: .SelectEvent(ev.id)
+                                variant: "ghost"
+                                style: "h-6 w-auto px-2 rounded text-xs text-muted-foreground hover:text-foreground hover:bg-accent shrink-0"
+                                text "查看" { style: "text-xs" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    on {
+        .DraftEdit(v) -> {
+            .last_draft = v
+        }
+        .QuickCreate -> { }
+        .SelectEvent(id) -> { }
+        .OpenCalendar -> { }
+        .Retry -> { }
+    }
+}

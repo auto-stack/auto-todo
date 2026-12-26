@@ -8,6 +8,7 @@
 // /api/todos 只是 kind='action' 的兼容视图。
 
 use db
+use calendar_proxy
 
 // ═══════════════════════════════════════════════════════════
 // Types (shared between frontend and backend)
@@ -57,6 +58,159 @@ pub type WorkItem = {
     updated_at: str
     recurrence: str
     next_occurrence_id: int
+    project_id: str
+    start_date: str
+    tags: str
+    estimate_min: int
+    actual_min: int
+    remind_at: str
+}
+
+/// 项目空间（TODO-010）
+pub type TodoProject = {
+    id: str
+    name: str
+    color: str
+    icon: str
+    description: str
+    archived: bool
+    sort_order: int
+}
+
+pub type ProjectsResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    projects: []TodoProject
+}
+
+pub type ProjectResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    project: TodoProject
+}
+
+/// 工作项子检查清单（TODO-010）
+pub type ChecklistStep = {
+    id: int
+    item_id: int
+    title: str
+    done: bool
+    sort_order: int
+}
+
+pub type ChecklistsResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    checklists: []ChecklistStep
+}
+
+pub type ChecklistResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    step: ChecklistStep
+}
+
+/// 统一工作台外观与显示偏好（TODO-010）
+pub type WorkbenchPreferences = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    initial_view: str
+    theme_name: str
+    dark_mode: bool
+    accent_color: str
+    week_start: str
+}
+
+/// Markdown / JSON 导出响应
+pub type ExportResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    count: int
+    content: str
+}
+
+/// JSON 快照导入响应
+pub type ImportJsonResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    imported: int
+    skipped: int
+}
+
+/// 系统级日历事件视图（calendar.fpack/1 代理响应）
+pub type SysCalEvent = {
+    id: str
+    title: str
+    start: str
+    end: str
+    notes: str
+    all_day: bool
+    category: str
+    location: str
+    recurrence: str
+}
+
+pub type SysCalResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    replayed: bool
+    rev: int
+    event: SysCalEvent
+    events: []SysCalEvent
+}
+
+/// 批量变更响应（TODO-011）
+pub type BatchResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    affected: int
+    skipped: int
+}
+
+/// 到期与逾期提醒队列响应（TODO-011）
+pub type RemindersResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    today: str
+    overdue_count: int
+    today_count: int
+    items: []WorkItem
+}
+
+/// 已保存自定义筛选视图（TODO-011）
+pub type SavedView = {
+    id: str
+    name: str
+    scope: str
+    filter_mode: str
+    project_id: str
+    search_query: str
+    view_mode: str
+    sort_order: int
+}
+
+pub type SavedViewsResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    views: []SavedView
+}
+
+pub type SavedViewResult = {
+    ok: bool
+    err_code: str
+    err_detail: str
+    entry: SavedView
 }
 
 /// 工作项全量读取：today 由服务端给出（前端不持时钟），next_id 供诊断。
@@ -590,4 +744,177 @@ pub fn probe_rollback() str {
 #[api(method = "GET", path = "/api/probe/escape")]
 pub fn probe_escape() str {
     return db.probe_escape()
+}
+
+// ═══════════════════════════════════════════════════════════
+// TODO-010：专业项目管理增量端点 + 系统级日历代理端点
+// ═══════════════════════════════════════════════════════════
+
+/// Create a rich work item (project, priority, start/due dates, recurrence, tags, estimate, notes)
+#[api(method = "POST", path = "/api/items/pro")]
+pub fn create_pro_item(kind str, title str, parent_id int, project_id str, priority str, start_date str, due_date str, recurrence str, tags str, estimate_min int, notes str) ItemResult {
+    return db.create_pro_item(kind, title, parent_id, project_id, priority, start_date, due_date, recurrence, tags, estimate_min, notes)
+}
+
+/// Update rich planning metadata of a work item (project, dates, tags, estimate, priority, recurrence, notes)
+#[api(method = "PUT", path = "/api/items/:id/planning")]
+pub fn update_item_planning(id int, project_id str, start_date str, due_date str, tags str, estimate_min int, priority str, recurrence str, notes str, expected_rev int) ItemResult {
+    return db.update_item_planning(id, project_id, start_date, due_date, tags, estimate_min, priority, recurrence, notes, expected_rev)
+}
+
+/// Projects CRUD
+#[api(method = "GET", path = "/api/projects")]
+pub fn list_projects() ProjectsResult {
+    return db.list_projects()
+}
+
+#[api(method = "POST", path = "/api/projects")]
+pub fn create_project(name str, color str, icon str, description str) ProjectResult {
+    return db.create_project(name, color, icon, description)
+}
+
+#[api(method = "PUT", path = "/api/projects/:id")]
+pub fn update_project(id str, name str, color str, icon str, description str, archived bool) ProjectResult {
+    return db.update_project(id, name, color, icon, description, archived)
+}
+
+#[api(method = "DELETE", path = "/api/projects/:id")]
+pub fn delete_project(id str) MutationResult {
+    return db.delete_project(id)
+}
+
+/// Sub-checklists CRUD
+#[api(method = "GET", path = "/api/checklists")]
+pub fn list_checklists() ChecklistsResult {
+    return db.list_checklists()
+}
+
+#[api(method = "POST", path = "/api/items/:id/checklists")]
+pub fn add_checklist(id int, title str) ChecklistResult {
+    return db.add_checklist(id, title)
+}
+
+#[api(method = "PUT", path = "/api/checklists/:cid")]
+pub fn update_checklist(cid int, title str, done bool) ChecklistResult {
+    return db.update_checklist(cid, title, done)
+}
+
+#[api(method = "DELETE", path = "/api/checklists/:cid")]
+pub fn delete_checklist(cid int) MutationResult {
+    return db.delete_checklist(cid)
+}
+
+/// Extended workbench preferences (theme family, dark_mode, accent, week_start, initial_view)
+#[api(method = "GET", path = "/api/preferences/workbench")]
+pub fn get_workbench_prefs() WorkbenchPreferences {
+    return db.get_workbench_prefs()
+}
+
+#[api(method = "PUT", path = "/api/preferences/workbench")]
+pub fn set_workbench_prefs(initial_view str, theme_name str, dark_mode bool, accent_color str, week_start str) WorkbenchPreferences {
+    return db.set_workbench_prefs(initial_view, theme_name, dark_mode, accent_color, week_start)
+}
+
+/// Workspace Export / Import
+#[api(method = "GET", path = "/api/export/markdown")]
+pub fn export_markdown() ExportResult {
+    return db.export_markdown()
+}
+
+#[api(method = "GET", path = "/api/export/json")]
+pub fn export_json() ExportResult {
+    return db.export_json()
+}
+
+#[api(method = "POST", path = "/api/import/json")]
+pub fn import_json(payload str) ImportJsonResult {
+    return db.import_json(payload)
+}
+
+/// System-level Calendar FeaturePack proxy (AutoTodo → AutoCalendar calendar.fpack/1)
+#[api(method = "POST", path = "/api/v1/calendar/range")]
+pub fn sys_cal_range(from_date str, to_date str) SysCalResult {
+    var prep_js str = calendar_proxy.cal_prepare("range", from_date, to_date, "", "", "", "", "", "", "")
+    var prep = json.parse(prep_js)
+    if json.encode(json.get(prep, "ready")) != "true" {
+        return db.sys_cal_result_of(json.as_string(json.get(prep, "err_json")))
+    }
+    var hurl str = json.as_string(json.get(prep, "health_url"))
+    var hraw str = http.post_bearer(hurl, "{}", "")
+    var hsc int = http.last_status()
+    var herr str = calendar_proxy.cal_check_health(hraw, hsc)
+    if herr != "" {
+        return db.sys_cal_result_of(herr)
+    }
+    var url str = json.as_string(json.get(prep, "url"))
+    var payload str = json.as_string(json.get(prep, "payload"))
+    var raw str = http.post_bearer(url, payload, "")
+    var sc int = http.last_status()
+    return db.sys_cal_result_of(calendar_proxy.cal_finish(raw, sc))
+}
+
+#[api(method = "POST", path = "/api/v1/calendar/quick-create")]
+pub fn sys_cal_quick_create(date str, title str, start_time str, end_time str, category str, notes str, operation_id str) SysCalResult {
+    var prep_js str = calendar_proxy.cal_prepare("quick_create", "", "", date, title, start_time, end_time, category, notes, operation_id)
+    var prep = json.parse(prep_js)
+    if json.encode(json.get(prep, "ready")) != "true" {
+        return db.sys_cal_result_of(json.as_string(json.get(prep, "err_json")))
+    }
+    var hurl str = json.as_string(json.get(prep, "health_url"))
+    var hraw str = http.post_bearer(hurl, "{}", "")
+    var hsc int = http.last_status()
+    var herr str = calendar_proxy.cal_check_health(hraw, hsc)
+    if herr != "" {
+        return db.sys_cal_result_of(herr)
+    }
+    var url str = json.as_string(json.get(prep, "url"))
+    var payload str = json.as_string(json.get(prep, "payload"))
+    var raw str = http.post_bearer(url, payload, "")
+    var sc int = http.last_status()
+    return db.sys_cal_result_of(calendar_proxy.cal_finish(raw, sc))
+}
+
+
+// ═══════════════════════════════════════════════════════════
+// TODO-011（Phase 4）：批量操作、专注工时、到期提醒与已保存视图
+// ═══════════════════════════════════════════════════════════
+
+/// Atomic batch mutation over comma-separated item IDs
+#[api(method = "POST", path = "/api/items/batch")]
+pub fn batch_items(ids_csv str, action str, value str) BatchResult {
+    return db.batch_items(ids_csv, action, value)
+}
+
+/// Append tracked focus / Pomodoro minutes to a work item
+#[api(method = "POST", path = "/api/items/:id/focus-log")]
+pub fn log_focus(id int, minutes int) ItemResult {
+    return db.log_focus(id, minutes)
+}
+
+/// Set or clear reminder timestamp (YYYY-MM-DD or YYYY-MM-DD HH:MM)
+#[api(method = "PUT", path = "/api/items/:id/reminder")]
+pub fn set_reminder(id int, remind_at str) ItemResult {
+    return db.set_reminder(id, remind_at)
+}
+
+/// Query active due/overdue/scheduled reminders queue
+#[api(method = "GET", path = "/api/reminders/due")]
+pub fn due_reminders() RemindersResult {
+    return db.due_reminders()
+}
+
+/// Saved custom filter views CRUD
+#[api(method = "GET", path = "/api/saved-views")]
+pub fn list_saved_views() SavedViewsResult {
+    return db.list_saved_views()
+}
+
+#[api(method = "POST", path = "/api/saved-views")]
+pub fn create_saved_view(name str, scope str, filter_mode str, project_id str, search_query str, view_mode str) SavedViewResult {
+    return db.create_saved_view(name, scope, filter_mode, project_id, search_query, view_mode)
+}
+
+#[api(method = "DELETE", path = "/api/saved-views/:id")]
+pub fn delete_saved_view(id str) MutationResult {
+    return db.delete_saved_view(id)
 }
