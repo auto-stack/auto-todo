@@ -1,7 +1,11 @@
-// workitemsfp —— Work Items FeaturePack build-time UI package (TODO-006 / TODO-009).
-name: "workitemsfp"
-version: "0.2.0"
+// todo-brick —— Todo Brick 规范组件库跨仓 dep 面（ACS-15；原 workitemsfp 兼容保留）。
+// 跨仓消费方统一声明 `dep todo_brick { path: "<auto-todo>/src/front/components" }`
+// （兼顾 gen-vue 与 ACE app-lane 标识符规则），旧宿主 `dep workitemsfp` 经薄包装
+// `FpWorkItemsPanel` / `FpScheduleTasksPanel` 继续零破坏兼容。
+// 线缆协议 `work-items.fpack/1` 与 `/api/fp/` 保持永久兼容（禁止引入 `.brick/1`）。
+name: "todo-brick"
+version: "0.3.0"
 scene: "ui"
 render: "vue"
-title: "Work Items FeaturePack"
-title_zh: "工作项特性包"
+title: "Todo Brick"
+title_zh: "待办组件"
